@@ -33,7 +33,11 @@ enum class AuxStatus { NotConnected, Ok, BadFormat, Failed };
 
 // Which acquisition path produced the last frame. Surfaced on the node's Info CHOP so the
 // route is visible without a debugger.
-enum class AuxPath : int32_t { None = 0, ZeroCopy = 1, Download = 2, Reused = 3, Failed = 4 };
+enum class AuxPath : int32_t
+{
+    None = 0, ZeroCopy = 1, Download = 2, Reused = 3, Failed = 4,
+    Cached = 5,   // input has not recooked; the staged copy is still current
+};
 
 // Everything needed to allocate a matching cudaArray, upload into it, and sample it.
 struct FormatInfo
@@ -141,6 +145,8 @@ public:
             myUsedDL.release();
             releaseStage();                    // drop the stale frame with the input
             myZeroCopyLastCook = false;
+            myLastCooks = -1;
+            myUnchanged = false;
             return;
         }
 
@@ -148,8 +154,15 @@ public:
         acquire.stream = stream;
         myArrayInfo = myInput->getCUDAArray(acquire, nullptr);
 
+        // A still mask or a frozen depth map does not recook, so its staged copy is still
+        // current: skip both the download and the upload entirely. This is the difference
+        // between paying the fallback's transfer every frame and paying it once.
+        const int64_t cooks = myInput->totalCooks;
+        myUnchanged = (cooks == myLastCooks) && myStageReady;
+        myLastCooks = cooks;
+
         // Native format: no conversion, least bandwidth, full precision.
-        if (!myZeroCopyLastCook)
+        if (!myZeroCopyLastCook && !myUnchanged)
         {
             TD::OP_TOPInputDownloadOptions opts;   // pixelFormat stays Invalid => native
             myNewDL = myInput->downloadTexture(opts, nullptr);
@@ -196,6 +209,17 @@ public:
             }
         }
         myZeroCopyLastCook = false;   // re-enables the download on the next cook
+
+        // ---- path 1b: input has not recooked, the staged copy is still valid ----
+        if (myUnchanged && myStageReady && myStageTex)
+        {
+            // nothing in flight is needed any more; the staged array holds the pixels
+            myPrevDL.release();
+            myUsedDL.release();
+            t = myStageTexDesc;
+            myPath = AuxPath::Cached;
+            return AuxStatus::Ok;
+        }
 
         // ---- path 2: consume the previous cook's download ----
         myUsedDL = myPrevDL ? myPrevDL : myNewDL;
@@ -314,6 +338,8 @@ private:
 
     // Zero-copy success is trusted for exactly one cook, never latched permanently.
     bool                        myZeroCopyLastCook = false;
+    int64_t                     myLastCooks = -1;      // input's totalCooks last frame
+    bool                        myUnchanged = false;   // input did not recook this frame
     AuxPath                     myPath = AuxPath::None;
 
     TD::OP_SmartRef<TD::OP_TOPDownloadResult> myNewDL;   // issued this cook
