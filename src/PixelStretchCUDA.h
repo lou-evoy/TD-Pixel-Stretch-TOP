@@ -112,10 +112,11 @@ private:
     void        freeAll();
 
     int64_t              myCapacity     = 0;
-    // forward: last survivor at/before each pixel
-    unsigned long long*  myScan         = nullptr;   // [N]
-    // backward: next survivor at/after each pixel
-    unsigned long long*  myScanBack     = nullptr;   // [N]
+    // forward: position of the last survivor at/before each pixel (see PixelStretchCUDA.cu
+    // for why the colour is not carried through the scan)
+    uint16_t*            myScan         = nullptr;   // [N]
+    // backward: position of the next survivor at/after each pixel
+    uint16_t*            myScanBack     = nullptr;   // [N]
     // [N] 1 where the pixel passes depth + mask; nullptr-equivalent when neither is wired
     uint8_t*             myRegion       = nullptr;
     void*                myCubTemp      = nullptr;
