@@ -105,7 +105,7 @@ static __device__ __forceinline__ bool depthPasses(
     const auxtex::AuxTex& t, DepthCompare cmp, Channel chan,
     float value, float tol, float lo, float hi, int x, int y, int W, int H)
 {
-    if (t.surf == 0 || cmp == DepthCompare::Off) return true;
+    if (t.tex == 0 || cmp == DepthCompare::Off) return true;
     float d = channelValue(auxtex::auxSample(t, x, y, W, H), chan);
     switch (cmp)
     {
@@ -134,7 +134,7 @@ __global__ void regionKernel(
 
         bool ok = depthPasses(depthTex, depthCmp, depthChan,
                               depthValue, depthTol, depthMin, depthMax, x, y, width, height);
-        if (ok && maskTex.surf != 0)
+        if (ok && maskTex.tex != 0)
             ok = auxtex::auxMaskValue(
                      auxtex::auxSample(maskTex, x, y, width, height)) > maskThreshold;
 
@@ -369,8 +369,8 @@ cudaError_t PixelStretcher::process(
 
     // region gating (optional depth / mask inputs); null pointer => region is everywhere
     const bool regionActive =
-           (p.depthTex.surf != 0 && p.depthCompare != DepthCompare::Off)
-        || (p.maskTex.surf  != 0);
+           (p.depthTex.tex != 0 && p.depthCompare != DepthCompare::Off)
+        || (p.maskTex.tex  != 0);
 
     const uint8_t* regionPtr = nullptr;
     if (regionActive)

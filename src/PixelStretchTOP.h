@@ -31,8 +31,8 @@ private:
 
     cudaSurfaceObject_t myInputSurface;
     cudaSurfaceObject_t myOutputSurface;
-    cudaSurfaceObject_t myDepthSurface;   // optional input 2
-    cudaSurfaceObject_t myMaskSurface;    // optional input 3
+    cudaTextureObject_t myDepthTex;       // optional input 2
+    cudaTextureObject_t myMaskTex;        // optional input 3
 
     pixelstretch::PixelStretcher  myStretcher;
 
