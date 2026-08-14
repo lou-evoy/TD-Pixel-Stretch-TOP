@@ -3,6 +3,11 @@
 A custom TOP that propagates the last surviving pixel's color across the parts of each
 scanline removed by a threshold. The node allows for an optional fade-to-black and adjustable stretch length.
 
+**Inputs:** `1` image (required) · `2` depth map (optional) · `3` mask (optional).
+Depth and mask restrict *where* the stretch happens — compare depth with Less / Greater /
+Equal / Range, and threshold the mask — while **Confine To Region** decides whether the
+smear stops at the region's edge or escapes it and keeps filling to the end of each line.
+
 ## Demo
 
 https://github.com/user-attachments/assets/86fc6a35-1e2b-4fd0-95af-2d21d4f01ae9

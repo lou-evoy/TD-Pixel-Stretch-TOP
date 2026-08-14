@@ -100,10 +100,55 @@ static __device__ __forceinline__ float channelValue(float4 c, Channel chan)
     }
 }
 
+// Depth test against the aux depth texture. No texture / Off => everything passes.
+static __device__ __forceinline__ bool depthPasses(
+    const auxtex::AuxTex& t, DepthCompare cmp, Channel chan,
+    float value, float tol, float lo, float hi, int x, int y, int W, int H)
+{
+    if (t.surf == 0 || cmp == DepthCompare::Off) return true;
+    float d = channelValue(auxtex::auxSample(t, x, y, W, H), chan);
+    switch (cmp)
+    {
+        case DepthCompare::Less:    return d <  value;
+        case DepthCompare::Greater: return d >  value;
+        case DepthCompare::Equal:   return fabsf(d - value) <= tol;
+        case DepthCompare::Range:   return (d >= lo) && (d <= hi);
+        default:                    return true;
+    }
+}
+
+// 0. Region membership per pixel: depth comparison AND mask threshold. Only launched when
+//    at least one of the two aux inputs is active; otherwise the region is "everywhere"
+//    and the pointer passed downstream is null.
+__global__ void regionKernel(
+    int width, int height, Axis axis,
+    auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
+    float depthValue, float depthTol, float depthMin, float depthMax,
+    auxtex::AuxTex maskTex, float maskThreshold, uint8_t* __restrict__ region)
+{
+    int N = width * height;
+    for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
+    {
+        int x, y;
+        lineOrderToXY(k, width, height, axis, x, y);
+
+        bool ok = depthPasses(depthTex, depthCmp, depthChan,
+                              depthValue, depthTol, depthMin, depthMax, x, y, width, height);
+        if (ok && maskTex.surf != 0)
+            ok = auxtex::auxMaskValue(
+                     auxtex::auxSample(maskTex, x, y, width, height)) > maskThreshold;
+
+        region[k] = ok ? 1u : 0u;
+    }
+}
+
 // 1. read pixel, test threshold, emit scan element
+//    Only in-region pixels may survive. With 'confine' the scan also gets a segment head
+//    at every region edge, so a fill can never cross out of (or into) the region.
 __global__ void ingestKernel(
     cudaSurfaceObject_t inSurf, int width, int height, Axis axis, bool bgra,
     Channel criterion, int keptThreshInt, bool wantFwd, bool wantBack,
+    const uint8_t* __restrict__ region, bool confine,
     unsigned long long* __restrict__ scan, unsigned long long* __restrict__ scanBack)
 {
     int N = width * height;
@@ -121,12 +166,22 @@ __global__ void ingestKernel(
         // survive when criterion byte > keptThreshInt (host-mapped from threshold)
         float crit = channelValue(toRGBA(c, bgra), criterion);
         int critByte = (int)(fminf(fmaxf(crit, 0.0f), 1.0f) * 255.0f + 0.5f);
-        bool survive = critByte > keptThreshInt;
         int pos = k - (k / L) * L;
 
-        if (wantFwd)  scan[k]     = packElem(pos == 0,       survive, (uint32_t)pos, color);
-        // backward: segHead at line end
-        if (wantBack) scanBack[k] = packElem(pos == (L - 1), survive, (uint32_t)pos, color);
+        bool inRegion = (region == nullptr) || (region[k] != 0u);
+        bool survive  = inRegion && (critByte > keptThreshInt);
+
+        // forward segments start at the line start; backward ones start at the line end
+        bool fwdHead  = (pos == 0);
+        bool backHead = (pos == (L - 1));
+        if (confine && region != nullptr)
+        {
+            if (pos > 0       && ((region[k - 1] != 0u) != inRegion)) fwdHead  = true;
+            if (pos < (L - 1) && ((region[k + 1] != 0u) != inRegion)) backHead = true;
+        }
+
+        if (wantFwd)  scan[k]     = packElem(fwdHead,  survive, (uint32_t)pos, color);
+        if (wantBack) scanBack[k] = packElem(backHead, survive, (uint32_t)pos, color);
     }
 }
 
@@ -134,13 +189,27 @@ __global__ void ingestKernel(
 __global__ void writeKernel(
     const unsigned long long* __restrict__ scanFwd, const unsigned long long* __restrict__ scanBack,
     Order order, bool haveSecondary, bool fade, float fadeAmount, float stretchLength,
-    int width, int height, Axis axis, cudaSurfaceObject_t outSurf)
+    int width, int height, Axis axis,
+    cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region, bool confine,
+    cudaSurfaceObject_t outSurf)
 {
     int N = width * height;
     int L = (axis == Axis::Horizontal) ? width : height;
     const bool asc = (order == Order::Ascending);
     for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
     {
+        int x, y;
+        lineOrderToXY(k, width, height, axis, x, y);
+
+        // confined: everything outside the region is left exactly as it came in
+        if (confine && region != nullptr && region[k] == 0u)
+        {
+            uchar4 c;
+            surf2Dread(&c, inSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeZero);
+            surf2Dwrite(c, outSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeZero);
+            continue;
+        }
+
         // primary = fill source; secondary = opposite boundary (sizes stretch/fade)
         unsigned long long prim = asc ? scanFwd[k] : scanBack[k];
 
@@ -189,8 +258,6 @@ __global__ void writeKernel(
                 }
             }
         }
-        int x, y;
-        lineOrderToXY(k, width, height, axis, x, y);
         surf2Dwrite(out, outSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeZero);
     }
 }
@@ -225,6 +292,7 @@ void PixelStretcher::freeAll()
 {
     cudaFree(myScan);     myScan     = nullptr;
     cudaFree(myScanBack); myScanBack = nullptr;
+    cudaFree(myRegion);   myRegion   = nullptr;
     cudaFree(myCubTemp);  myCubTemp  = nullptr;
     myCubTempBytes = 0;
     myCapacity = 0;
@@ -240,6 +308,7 @@ cudaError_t PixelStretcher::ensureCapacity(int width, int height, const char** o
 
     PS_CUDA_RETURN(cudaMalloc(&myScan,     N * sizeof(unsigned long long)), outError);
     PS_CUDA_RETURN(cudaMalloc(&myScanBack, N * sizeof(unsigned long long)), outError);
+    PS_CUDA_RETURN(cudaMalloc(&myRegion,   N * sizeof(uint8_t)),            outError);
 
     // temp storage covers both scans (uint64 + StretchOp); alloc max once
     size_t fwdBytes = 0, backBytes = 0;
@@ -298,9 +367,26 @@ cudaError_t PixelStretcher::process(
     const bool runFwd        = asc ? true : needSecondary;
     const bool runBack       = asc ? needSecondary : true;
 
+    // region gating (optional depth / mask inputs); null pointer => region is everywhere
+    const bool regionActive =
+           (p.depthTex.surf != 0 && p.depthCompare != DepthCompare::Off)
+        || (p.maskTex.surf  != 0);
+
+    const uint8_t* regionPtr = nullptr;
+    if (regionActive)
+    {
+        regionKernel<<<grid, BS, 0, stream>>>(
+            W, H, p.axis,
+            p.depthTex, p.depthCompare, p.depthChannel,
+            p.depthValue, p.depthTol, p.depthMin, p.depthMax,
+            p.maskTex, p.maskThreshold, myRegion);
+        PS_CUDA_CHECK_LAUNCH(outError);
+        regionPtr = myRegion;
+    }
+
     ingestKernel<<<grid, BS, 0, stream>>>(
         inSurf, W, H, p.axis, p.bgra, p.criterion, keptThreshInt, runFwd, runBack,
-        myScan, myScanBack);
+        regionPtr, p.confine, myScan, myScanBack);
     PS_CUDA_CHECK_LAUNCH(outError);
 
     // forward scan: last survivor at/before each pixel
@@ -318,7 +404,7 @@ cudaError_t PixelStretcher::process(
 
     writeKernel<<<grid, BS, 0, stream>>>(
         myScan, myScanBack, p.order, needSecondary, p.fade, p.fadeAmount, p.stretchLength,
-        W, H, p.axis, outSurf);
+        W, H, p.axis, inSurf, regionPtr, p.confine, outSurf);
     PS_CUDA_CHECK_LAUNCH(outError);
 
     return cudaSuccess;
