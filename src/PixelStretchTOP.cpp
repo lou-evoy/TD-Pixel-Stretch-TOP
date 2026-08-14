@@ -8,7 +8,7 @@
 #include <algorithm>
 
 // keep in sync with customOPInfo.major/minorVersion below
-static const char* kVersion = "2.0.0";
+static const char* kVersion = "2.0.1";
 
 extern "C"
 {
@@ -72,13 +72,51 @@ isSupported8BitRGBA(OP_PixelFormat f)
     return f == OP_PixelFormat::BGRA8Fixed || f == OP_PixelFormat::RGBA8Fixed;
 }
 
-// Describe an optional aux input (depth / mask) so the kernels can decode it. The element
-// layout comes from the cudaArray itself, which is authoritative; OP_PixelFormat only
-// supplies what the layout cannot say (BGRA ordering, and whether a 1- or 2-channel
-// texture means mono, alpha, mono+alpha or red+green).
-// Returns false when the input is absent or its layout is not decodable — the caller then
-// leaves surf == 0, which every kernel reads as "not connected".
+// Map TD's declared pixel format to the aux decode layout. textureDesc is authoritative
+// for the interop array's element layout; deriving it here avoids cudaArrayGetInfo(),
+// which can fail on arrays TD imports from Vulkan external memory even though the array
+// itself is perfectly usable (seen as a bogus "unsupported pixel format" on valid
+// 32-bit float depth inputs).
 static bool
+auxFormatFromTD(OP_PixelFormat pf, auxtex::AuxFormat& fmt, auxtex::AuxSemantic& sem,
+                int32_t& bgra)
+{
+    using PF = OP_PixelFormat;
+    using AF = auxtex::AuxFormat;
+    using AS = auxtex::AuxSemantic;
+    fmt = AF::None; sem = AS::Mono; bgra = 0;
+    switch (pf)
+    {
+        case PF::BGRA8Fixed:   fmt = AF::RGBA8;   bgra = 1;            break;
+        case PF::RGBA8Fixed:   fmt = AF::RGBA8;                        break;
+        case PF::RGBA16Fixed:  fmt = AF::RGBA16U;                      break;
+        case PF::RGBA16Float:  fmt = AF::RGBA16F;                      break;
+        case PF::RGBA32Float:  fmt = AF::RGBA32F;                      break;
+        case PF::Mono8Fixed:   fmt = AF::R8;                           break;
+        case PF::Mono16Fixed:  fmt = AF::R16U;                         break;
+        case PF::Mono16Float:  fmt = AF::R16F;                         break;
+        case PF::Mono32Float:  fmt = AF::R32F;                         break;
+        case PF::A8Fixed:      fmt = AF::R8;      sem = AS::Alpha;     break;
+        case PF::A16Fixed:     fmt = AF::R16U;    sem = AS::Alpha;     break;
+        case PF::A16Float:     fmt = AF::R16F;    sem = AS::Alpha;     break;
+        case PF::A32Float:     fmt = AF::R32F;    sem = AS::Alpha;     break;
+        case PF::MonoA8Fixed:  fmt = AF::RG8;     sem = AS::MonoAlpha; break;
+        case PF::MonoA16Fixed: fmt = AF::RG16U;   sem = AS::MonoAlpha; break;
+        case PF::MonoA16Float: fmt = AF::RG16F;   sem = AS::MonoAlpha; break;
+        case PF::MonoA32Float: fmt = AF::RG32F;   sem = AS::MonoAlpha; break;
+        case PF::RG8Fixed:     fmt = AF::RG8;     sem = AS::RedGreen;  break;
+        case PF::RG16Fixed:    fmt = AF::RG16U;   sem = AS::RedGreen;  break;
+        case PF::RG16Float:    fmt = AF::RG16F;   sem = AS::RedGreen;  break;
+        case PF::RG32Float:    fmt = AF::RG32F;   sem = AS::RedGreen;  break;
+        default: return false;   // RGB10A2Fixed / RGB11Float / Invalid
+    }
+    return true;
+}
+
+enum class AuxStatus { NotConnected, Ok, NoArray, BadFormat };
+
+// Describe an optional aux input (depth / mask) so the kernels can decode it.
+static AuxStatus
 setupAuxTex(auxtex::AuxTex& t, cudaSurfaceObject_t* surface,
             const OP_CUDAArrayInfo* arrayInfo)
 {
@@ -87,68 +125,29 @@ setupAuxTex(auxtex::AuxTex& t, cudaSurfaceObject_t* surface,
     if (!arrayInfo || !arrayInfo->cudaArray)
     {
         if (*surface) { cudaDestroySurfaceObject(*surface); *surface = 0; }
-        return false;
+        return arrayInfo ? AuxStatus::NoArray : AuxStatus::NotConnected;
     }
 
-    cudaChannelFormatDesc cd;
-    cudaExtent   ext;
-    unsigned int flags = 0;
-    if (cudaArrayGetInfo(&cd, &ext, &flags, arrayInfo->cudaArray) != cudaSuccess)
+    auxtex::AuxFormat   fmt;
+    auxtex::AuxSemantic sem;
+    int32_t             bgra;
+    if (!auxFormatFromTD(arrayInfo->textureDesc.pixelFormat, fmt, sem, bgra))
     {
         if (*surface) { cudaDestroySurfaceObject(*surface); *surface = 0; }
-        return false;
-    }
-
-    const int nch  = (cd.x > 0) + (cd.y > 0) + (cd.z > 0) + (cd.w > 0);
-    const int bits = cd.x;
-
-    using AF = auxtex::AuxFormat;
-    AF fmt = AF::None;
-    if (cd.f == cudaChannelFormatKindUnsigned)
-    {
-        if (bits == 8)
-            fmt = (nch == 1) ? AF::R8   : (nch == 2) ? AF::RG8   : (nch == 4) ? AF::RGBA8   : AF::None;
-        else if (bits == 16)
-            fmt = (nch == 1) ? AF::R16U : (nch == 2) ? AF::RG16U : (nch == 4) ? AF::RGBA16U : AF::None;
-    }
-    else if (cd.f == cudaChannelFormatKindFloat)
-    {
-        if (bits == 16)
-            fmt = (nch == 1) ? AF::R16F : (nch == 2) ? AF::RG16F : (nch == 4) ? AF::RGBA16F : AF::None;
-        else if (bits == 32)
-            fmt = (nch == 1) ? AF::R32F : (nch == 2) ? AF::RG32F : (nch == 4) ? AF::RGBA32F : AF::None;
-    }
-
-    if (fmt == AF::None)
-    {
-        if (*surface) { cudaDestroySurfaceObject(*surface); *surface = 0; }
-        return false;
-    }
-
-    using PF = OP_PixelFormat;
-    using AS = auxtex::AuxSemantic;
-    const PF pf = arrayInfo->textureDesc.pixelFormat;
-    AS sem = AS::Mono;
-    switch (pf)
-    {
-        case PF::A8Fixed:     case PF::A16Fixed:
-        case PF::A16Float:    case PF::A32Float:      sem = AS::Alpha;     break;
-        case PF::MonoA8Fixed: case PF::MonoA16Fixed:
-        case PF::MonoA16Float:case PF::MonoA32Float:  sem = AS::MonoAlpha; break;
-        case PF::RG8Fixed:    case PF::RG16Fixed:
-        case PF::RG16Float:   case PF::RG32Float:     sem = AS::RedGreen;  break;
-        default:                                      sem = AS::Mono;      break;
+        return AuxStatus::BadFormat;
     }
 
     setupCudaSurface(surface, arrayInfo->cudaArray);
+    if (*surface == 0)
+        return AuxStatus::NoArray;
 
     t.surf   = *surface;
     t.width  = (int)arrayInfo->textureDesc.width;
     t.height = (int)arrayInfo->textureDesc.height;
     t.fmt    = fmt;
     t.sem    = sem;
-    t.bgra   = (pf == PF::BGRA8Fixed) ? 1 : 0;
-    return t.surf != 0 && t.width > 0 && t.height > 0;
+    t.bgra   = bgra;
+    return AuxStatus::Ok;
 }
 
 PixelStretchTOP::PixelStretchTOP(const OP_NodeInfo* info, TOP_Context* context) :
@@ -180,8 +179,9 @@ PixelStretchTOP::getGeneralInfo(TOP_GeneralInfo* ginfo, const OP_Inputs* inputs,
 void
 PixelStretchTOP::getInfoPopupString(OP_String* info, void*)
 {
-    char buf[64];
-    snprintf(buf, sizeof(buf), "Pixel Stretch v%s", kVersion);
+    char buf[128];
+    snprintf(buf, sizeof(buf),
+             "Pixel Stretch v%s\nIn 1: image   In 2: depth map   In 3: mask", kVersion);
     info->setString(buf);
 }
 
@@ -237,7 +237,9 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const OP_CUDAArrayInfo* maskArrayInfo  = nullptr;
     for (int slot = 1; slot <= 2; ++slot)
     {
-        if (inputs->getNumInputs() <= slot) break;
+        // getInputTOP() returns null for an unconnected slot. Do not gate on
+        // getNumInputs(): it counts connections, which would skip a mask on input 3
+        // when input 2 is left empty.
         const OP_TOPInput* aux = inputs->getInputTOP(slot);
         if (!aux) continue;
         if (aux->textureDesc.texDim != OP_TexDim::e2D) continue;  // ignore non-2D silently
@@ -306,14 +308,20 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     }
 
     // cudaArray pointers for the aux inputs are only valid inside the CUDA block too
-    const bool depthOk = setupAuxTex(p.depthTex, &myDepthSurface, depthArrayInfo);
-    const bool maskOk  = setupAuxTex(p.maskTex,  &myMaskSurface,  maskArrayInfo);
-    if (depthArrayInfo && !depthOk)
-        myError = "Depth input (2) has an unsupported pixel format. Use 8-bit, 16-bit or "
-                  "32-bit float (mono or RGBA).";
-    else if (maskArrayInfo && !maskOk)
-        myError = "Mask input (3) has an unsupported pixel format. Use 8-bit, 16-bit or "
-                  "32-bit float (mono or RGBA).";
+    const AuxStatus depthSt = setupAuxTex(p.depthTex, &myDepthSurface, depthArrayInfo);
+    const AuxStatus maskSt  = setupAuxTex(p.maskTex,  &myMaskSurface,  maskArrayInfo);
+    if      (depthSt == AuxStatus::BadFormat)
+        myError = "Depth input (2): unsupported pixel format (RGB10A2 / RGB11Float). "
+                  "Any Mono/RG/RGBA TOP in 8-bit, 16-bit or float works.";
+    else if (depthSt == AuxStatus::NoArray)
+        myError = "Depth input (2): TouchDesigner could not hand this texture to CUDA. "
+                  "Insert a Null TOP right before this input.";
+    else if (maskSt == AuxStatus::BadFormat)
+        myError = "Mask input (3): unsupported pixel format (RGB10A2 / RGB11Float). "
+                  "Any Mono/RG/RGBA TOP in 8-bit, 16-bit or float works.";
+    else if (maskSt == AuxStatus::NoArray)
+        myError = "Mask input (3): TouchDesigner could not hand this texture to CUDA. "
+                  "Insert a Null TOP right before this input.";
 
     // swallow benign sticky error from surface (re)creation so process() reports only this cook
     cudaGetLastError();

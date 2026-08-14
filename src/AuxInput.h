@@ -3,9 +3,9 @@
  * TouchDesigner hands each input's texture over as a cudaArray whose element layout
  * follows that TOP's pixel format, so a depth map is commonly 32-bit float or 16-bit
  * half while a mask is usually 8-bit. AuxTex records how to decode one of those arrays;
- * the layout is read from the cudaArray itself on the host (cudaArrayGetInfo) rather
- * than guessed, and AuxSemantic supplies the meaning a raw layout cannot carry (an
- * 8-bit single channel is Mono8Fixed and A8Fixed alike).
+ * the layout is derived on the host from the TOP's declared pixel format, and
+ * AuxSemantic supplies the meaning a raw layout cannot carry (an 8-bit single channel
+ * is Mono8Fixed and A8Fixed alike).
  *
  * auxSample() normalizes any supported layout to RGBA in [0,1] and rescales to the main
  * image's resolution (nearest), so an aux input needs to match neither the main input's
@@ -23,8 +23,8 @@
 
 namespace auxtex {
 
-// Element layout of the aux cudaArray. Derived on the host from the array's channel
-// description, so it reflects real memory, not the declared TOP format.
+// Element layout of the aux cudaArray, derived on the host from the TOP's declared
+// pixel format.
 enum class AuxFormat : int32_t
 {
     None = 0,
