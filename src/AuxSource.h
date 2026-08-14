@@ -1,20 +1,22 @@
 /* Host-side acquisition of the optional aux inputs (depth map / mask).
  *
- * Two paths, tried in order every cook:
+ * TouchDesigner 2025.32050 does not reliably map a custom TOP's second and third input
+ * into CUDA: getCUDAArray() returns an unmapped array for those slots on most cooks, and
+ * only intermittently a valid one. So two paths are kept live:
  *
- *  1. Zero-copy: OP_TOPInput::getCUDAArray(). TouchDesigner 2025.32050 only fills the
- *     cudaArray for the FIRST input — aux inputs come back unmapped — but the request
- *     costs nothing and newer builds may fix it, in which case this path re-engages
- *     automatically and the fallback shuts off.
+ *  1. Zero-copy: OP_TOPInput::getCUDAArray(). Free when it works. Because it can fail on
+ *     any individual cook, success is only trusted for the *next* cook — never latched
+ *     permanently, which would leave nothing to fall back to the moment it flickers.
  *
- *  2. Download fallback: OP_TOPInput::downloadTexture(), TD's documented input-pixel
- *     path, with TD converting to a fixed format (depth -> RGBA32Float so the Depth
- *     Channel parameter keeps meaning at full precision, mask -> BGRA8). The CPU pixels
- *     are uploaded into an owned cudaArray and sampled from there. Downloads are
- *     double-buffered: each cook consumes the download started on the previous cook, so
- *     nothing stalls and the aux input lags exactly one frame.
+ *  2. Download: OP_TOPInput::downloadTexture(), the documented way to reach an input's
+ *     pixels, in the input's native GPU format (no conversion, least bandwidth), uploaded
+ *     into an owned cudaArray. Requests are double-buffered — each cook consumes the one
+ *     issued on the previous cook — so getData() never stalls and the aux input lags one
+ *     frame.
  *
- * All of this is host-only glue; the kernels see the same auxtex::AuxTex either way.
+ * If both paths come up empty on a cook, the last successfully staged frame is reused
+ * rather than raising an error: a stale mask beats a node that drops out. Only a slot that
+ * has never produced a single frame reports failure.
  */
 #ifndef AUX_SOURCE_H
 #define AUX_SOURCE_H
@@ -29,50 +31,64 @@ namespace auxsrc {
 
 enum class AuxStatus { NotConnected, Ok, BadFormat, Failed };
 
-// Which acquisition path produced the last frame's data. Surfaced on the node's Info CHOP
-// so the route is visible without a debugger.
-enum class AuxPath : int32_t { None = 0, ZeroCopy = 1, Download = 2, Failed = 3 };
+// Which acquisition path produced the last frame. Surfaced on the node's Info CHOP so the
+// route is visible without a debugger.
+enum class AuxPath : int32_t { None = 0, ZeroCopy = 1, Download = 2, Reused = 3, Failed = 4 };
 
-// Channel count / normalization / meaning for a TD pixel format (zero-copy path only;
-// the fallback downloads in a fixed format). The texture hardware normalizes fixed-point
-// formats to [0,1] on read and passes float formats through.
+// Everything needed to allocate a matching cudaArray, upload into it, and sample it.
+struct FormatInfo
+{
+    int                     nch        = 0;
+    int                     bits       = 0;
+    cudaChannelFormatKind   kind       = cudaChannelFormatKindUnsigned;
+    bool                    fixedPoint = true;   // hardware normalizes to [0,1] on read
+    auxtex::AuxSemantic     sem        = auxtex::AuxSemantic::Mono;
+    int32_t                 bgra       = 0;
+    int                     bytes      = 0;      // per pixel
+};
+
 inline bool
-auxFormatFromTD(TD::OP_PixelFormat pf, int& nch, bool& fixedPoint,
-                auxtex::AuxSemantic& sem, int32_t& bgra)
+describeFormat(TD::OP_PixelFormat pf, FormatInfo& f)
 {
     using PF = TD::OP_PixelFormat;
     using AS = auxtex::AuxSemantic;
-    nch = 0; fixedPoint = true; sem = AS::Mono; bgra = 0;
+    const auto U = cudaChannelFormatKindUnsigned;
+    const auto F = cudaChannelFormatKindFloat;
+    f = FormatInfo();
     switch (pf)
     {
-        case PF::BGRA8Fixed:   nch = 4; bgra = 1;                            break;
-        case PF::RGBA8Fixed:   nch = 4;                                      break;
-        case PF::RGBA16Fixed:  nch = 4;                                      break;
-        case PF::RGBA16Float:  nch = 4; fixedPoint = false;                  break;
-        case PF::RGBA32Float:  nch = 4; fixedPoint = false;                  break;
-        case PF::Mono8Fixed:   nch = 1;                                      break;
-        case PF::Mono16Fixed:  nch = 1;                                      break;
-        case PF::Mono16Float:  nch = 1; fixedPoint = false;                  break;
-        case PF::Mono32Float:  nch = 1; fixedPoint = false;                  break;
-        case PF::A8Fixed:      nch = 1; sem = AS::Alpha;                     break;
-        case PF::A16Fixed:     nch = 1; sem = AS::Alpha;                     break;
-        case PF::A16Float:     nch = 1; sem = AS::Alpha; fixedPoint = false; break;
-        case PF::A32Float:     nch = 1; sem = AS::Alpha; fixedPoint = false; break;
-        case PF::MonoA8Fixed:  nch = 2; sem = AS::MonoAlpha;                 break;
-        case PF::MonoA16Fixed: nch = 2; sem = AS::MonoAlpha;                 break;
-        case PF::MonoA16Float: nch = 2; sem = AS::MonoAlpha; fixedPoint = false; break;
-        case PF::MonoA32Float: nch = 2; sem = AS::MonoAlpha; fixedPoint = false; break;
-        case PF::RG8Fixed:     nch = 2; sem = AS::RedGreen;                  break;
-        case PF::RG16Fixed:    nch = 2; sem = AS::RedGreen;                  break;
-        case PF::RG16Float:    nch = 2; sem = AS::RedGreen; fixedPoint = false; break;
-        case PF::RG32Float:    nch = 2; sem = AS::RedGreen; fixedPoint = false; break;
+        case PF::BGRA8Fixed:   f = {4,  8, U, true,  AS::Mono,      1,  4}; return true;
+        case PF::RGBA8Fixed:   f = {4,  8, U, true,  AS::Mono,      0,  4}; return true;
+        case PF::RGBA16Fixed:  f = {4, 16, U, true,  AS::Mono,      0,  8}; return true;
+        case PF::RGBA16Float:  f = {4, 16, F, false, AS::Mono,      0,  8}; return true;
+        case PF::RGBA32Float:  f = {4, 32, F, false, AS::Mono,      0, 16}; return true;
+
+        case PF::Mono8Fixed:   f = {1,  8, U, true,  AS::Mono,      0,  1}; return true;
+        case PF::Mono16Fixed:  f = {1, 16, U, true,  AS::Mono,      0,  2}; return true;
+        case PF::Mono16Float:  f = {1, 16, F, false, AS::Mono,      0,  2}; return true;
+        case PF::Mono32Float:  f = {1, 32, F, false, AS::Mono,      0,  4}; return true;
+
+        case PF::A8Fixed:      f = {1,  8, U, true,  AS::Alpha,     0,  1}; return true;
+        case PF::A16Fixed:     f = {1, 16, U, true,  AS::Alpha,     0,  2}; return true;
+        case PF::A16Float:     f = {1, 16, F, false, AS::Alpha,     0,  2}; return true;
+        case PF::A32Float:     f = {1, 32, F, false, AS::Alpha,     0,  4}; return true;
+
+        case PF::MonoA8Fixed:  f = {2,  8, U, true,  AS::MonoAlpha, 0,  2}; return true;
+        case PF::MonoA16Fixed: f = {2, 16, U, true,  AS::MonoAlpha, 0,  4}; return true;
+        case PF::MonoA16Float: f = {2, 16, F, false, AS::MonoAlpha, 0,  4}; return true;
+        case PF::MonoA32Float: f = {2, 32, F, false, AS::MonoAlpha, 0,  8}; return true;
+
+        case PF::RG8Fixed:     f = {2,  8, U, true,  AS::RedGreen,  0,  2}; return true;
+        case PF::RG16Fixed:    f = {2, 16, U, true,  AS::RedGreen,  0,  4}; return true;
+        case PF::RG16Float:    f = {2, 16, F, false, AS::RedGreen,  0,  4}; return true;
+        case PF::RG32Float:    f = {2, 32, F, false, AS::RedGreen,  0,  8}; return true;
+
         default: return false;   // RGB10A2Fixed / RGB11Float / Invalid
     }
-    return true;
 }
 
-// Texture view of an arbitrary cudaArray: point filtering, clamped, unnormalized
-// coordinates, fixed-point formats normalized to [0,1] by the hardware.
+// Point-sampled, clamped, unnormalized-coordinate texture view. Fixed-point formats are
+// normalized to [0,1] by the texture hardware; float formats pass through.
 inline cudaTextureObject_t
 makeAuxTex(cudaArray_t arr, bool fixedPoint)
 {
@@ -92,7 +108,7 @@ makeAuxTex(cudaArray_t arr, bool fixedPoint)
     cudaTextureObject_t tex = 0;
     if (cudaCreateTextureObject(&tex, &rd, &td, nullptr) != cudaSuccess)
     {
-        cudaGetLastError();   // do not leave a sticky error behind
+        cudaGetLastError();   // never leave a sticky error behind
         return 0;
     }
     return tex;
@@ -102,21 +118,17 @@ class AuxSource
 {
 public:
     AuxSource() = default;
-    ~AuxSource()
-    {
-        if (myTex)   cudaDestroyTextureObject(myTex);
-        if (myStage) cudaFreeArray(myStage);
-    }
+    ~AuxSource() { releaseStage(); releaseZero(); }
 
     AuxSource(const AuxSource&) = delete;
     AuxSource& operator=(const AuxSource&) = delete;
 
-    // Call BEFORE beginCUDAOperations(). Probes the input, requests the zero-copy CUDA
-    // array, and (until zero-copy has ever worked) starts the fallback download.
-    // floatData: true = download as RGBA32Float (depth), false = BGRA8 (mask).
-    void request(const TD::OP_Inputs* inputs, int slot, bool floatData, cudaStream_t stream)
+    AuxPath path() const { return myPath; }
+
+    // Call BEFORE beginCUDAOperations(): probe the input, ask for the zero-copy array, and
+    // start a download unless zero-copy delivered on the previous cook.
+    void request(const TD::OP_Inputs* inputs, int slot, cudaStream_t stream)
     {
-        myFloatData = floatData;
         myArrayInfo = nullptr;
         myInput = inputs->getInputTOP(slot);   // null when the slot is unconnected
         if (myInput && myInput->textureDesc.texDim != TD::OP_TexDim::e2D)
@@ -124,10 +136,11 @@ public:
 
         if (!myInput)
         {
-            // free the CPU-side download buffers as soon as the input goes away
             myNewDL.release();
             myPrevDL.release();
             myUsedDL.release();
+            releaseStage();                    // drop the stale frame with the input
+            myZeroCopyLastCook = false;
             return;
         }
 
@@ -135,30 +148,19 @@ public:
         acquire.stream = stream;
         myArrayInfo = myInput->getCUDAArray(acquire, nullptr);
 
-        if (!myDirectOk)
+        // Native format: no conversion, least bandwidth, full precision.
+        if (!myZeroCopyLastCook)
         {
-            TD::OP_TOPInputDownloadOptions opts;
-            opts.pixelFormat = floatData ? TD::OP_PixelFormat::RGBA32Float
-                                         : TD::OP_PixelFormat::BGRA8Fixed;
+            TD::OP_TOPInputDownloadOptions opts;   // pixelFormat stays Invalid => native
             myNewDL = myInput->downloadTexture(opts, nullptr);
         }
     }
-
-    // Which path the last resolve() used.
-    AuxPath path() const { return myPath; }
 
     // Call AFTER beginCUDAOperations(). Produces the AuxTex the kernels sample.
     AuxStatus resolve(auxtex::AuxTex& t, cudaStream_t stream)
     {
         t = auxtex::AuxTex();
-        myPath = AuxPath::Failed;   // set to the real path on each success below
-
-        // per-cook rebuild, same policy as the main surfaces (pooled textures can go stale)
-        if (myTex)
-        {
-            cudaDestroyTextureObject(myTex);
-            myTex = 0;
-        }
+        releaseZero();                 // TD's arrays are pooled; never cache a view of one
 
         if (!myInput)
         {
@@ -166,119 +168,167 @@ public:
             return AuxStatus::NotConnected;
         }
 
-        // ---- path 1: zero-copy (TD mapped the array) ----
+        bool badFormat = false;
+
+        // ---- path 1: zero-copy ----
         if (myArrayInfo && myArrayInfo->cudaArray)
         {
-            myDirectOk = true;   // stop downloading from the next cook on
-            myNewDL.release();
-            myPrevDL.release();
-            myUsedDL.release();
-
-            int nch; bool fixedPoint; auxtex::AuxSemantic sem; int32_t bgra;
-            if (!auxFormatFromTD(myArrayInfo->textureDesc.pixelFormat, nch, fixedPoint, sem, bgra))
-                return AuxStatus::BadFormat;
-
-            myTex = makeAuxTex(myArrayInfo->cudaArray, fixedPoint);
-            if (!myTex)
-                return AuxStatus::Failed;
-
-            t.tex    = myTex;
-            t.width  = (int)myArrayInfo->textureDesc.width;
-            t.height = (int)myArrayInfo->textureDesc.height;
-            t.nch    = nch;
-            t.sem    = sem;
-            t.bgra   = bgra;
-            myPath   = AuxPath::ZeroCopy;
-            return AuxStatus::Ok;
+            FormatInfo f;
+            if (describeFormat(myArrayInfo->textureDesc.pixelFormat, f))
+            {
+                myZeroTex = makeAuxTex(myArrayInfo->cudaArray, f.fixedPoint);
+                if (myZeroTex)
+                {
+                    t.tex    = myZeroTex;
+                    t.width  = (int)myArrayInfo->textureDesc.width;
+                    t.height = (int)myArrayInfo->textureDesc.height;
+                    t.nch    = f.nch;
+                    t.sem    = f.sem;
+                    t.bgra   = f.bgra;
+                    myZeroCopyLastCook = true;   // trusted for the next cook only
+                    myPath = AuxPath::ZeroCopy;
+                    return AuxStatus::Ok;
+                }
+            }
+            else
+            {
+                badFormat = true;
+            }
         }
+        myZeroCopyLastCook = false;   // re-enables the download on the next cook
 
-        // ---- path 2: download fallback ----
-        // Consume last cook's download when there is one (ready, no stall); only the very
-        // first cook after connecting falls through to this cook's own request.
-        // The consumed result must outlive this frame's async upload (myUsedDL), and the
-        // fresh request becomes next cook's ready result.
+        // ---- path 2: consume the previous cook's download ----
         myUsedDL = myPrevDL ? myPrevDL : myNewDL;
         if (myNewDL)
             myPrevDL = myNewDL;
         myNewDL.release();
 
-        if (!myUsedDL)
-            return AuxStatus::Failed;
-
-        void* data = myUsedDL->getData();
-        const int w = (int)myUsedDL->textureDesc.width;
-        const int h = (int)myUsedDL->textureDesc.height;
-        if (!data || w <= 0 || h <= 0)
-            return AuxStatus::Failed;
-
-        if (!ensureStage(w, h))
-            return AuxStatus::Failed;
-
-        const size_t rowBytes = (size_t)w * (myFloatData ? 16u : 4u);
-        const size_t pitch    = (size_t)(myUsedDL->size / (uint64_t)h);
-        if (cudaMemcpy2DToArrayAsync(myStage, 0, 0, data, pitch, rowBytes, (size_t)h,
-                                     cudaMemcpyHostToDevice, stream) != cudaSuccess)
+        if (myUsedDL)
         {
-            cudaGetLastError();
-            return AuxStatus::Failed;
+            FormatInfo f;
+            if (!describeFormat(myUsedDL->textureDesc.pixelFormat, f))
+            {
+                badFormat = true;
+            }
+            else
+            {
+                const int w = (int)myUsedDL->textureDesc.width;
+                const int h = (int)myUsedDL->textureDesc.height;
+                void*     d = myUsedDL->getData();
+                if (d && w > 0 && h > 0 && f.bytes > 0 && ensureStage(w, h, f))
+                {
+                    const size_t rowBytes = (size_t)w * (size_t)f.bytes;
+                    size_t pitch = (h > 0) ? (size_t)(myUsedDL->size / (uint64_t)h) : 0;
+                    if (pitch < rowBytes)
+                        pitch = rowBytes;      // tightly packed
+                    if (cudaMemcpy2DToArrayAsync(myStage, 0, 0, d, pitch, rowBytes,
+                                                 (size_t)h, cudaMemcpyHostToDevice,
+                                                 stream) == cudaSuccess)
+                    {
+                        myStageReady = true;
+                        t = myStageTexDesc;
+                        myPath = AuxPath::Download;
+                        return AuxStatus::Ok;
+                    }
+                    cudaGetLastError();
+                }
+            }
         }
 
-        myTex = makeAuxTex(myStage, !myFloatData);   // BGRA8 normalizes, float passes through
-        if (!myTex)
-            return AuxStatus::Failed;
+        // ---- path 3: reuse the last frame we did manage to stage ----
+        if (myStageReady && myStageTex)
+        {
+            t = myStageTexDesc;
+            myPath = AuxPath::Reused;
+            return AuxStatus::Ok;
+        }
 
-        t.tex    = myTex;
-        t.width  = w;
-        t.height = h;
-        t.nch    = 4;
-        t.sem    = auxtex::AuxSemantic::Mono;   // unused for 4-channel data
-        t.bgra   = myFloatData ? 0 : 1;         // RGBA32Float is RGBA-ordered, BGRA8 is not
-        myPath   = AuxPath::Download;
-        return AuxStatus::Ok;
+        myPath = AuxPath::Failed;
+        return badFormat ? AuxStatus::BadFormat : AuxStatus::Failed;
     }
 
 private:
-    bool ensureStage(int w, int h)
+    void releaseZero()
     {
-        if (myStage && myStageW == w && myStageH == h && myStageFloat == myFloatData)
+        if (myZeroTex)
+        {
+            cudaDestroyTextureObject(myZeroTex);
+            myZeroTex = 0;
+        }
+    }
+
+    void releaseStage()
+    {
+        if (myStageTex) { cudaDestroyTextureObject(myStageTex); myStageTex = 0; }
+        if (myStage)    { cudaFreeArray(myStage);               myStage = nullptr; }
+        myStageW = myStageH = 0;
+        myStageReady = false;
+        myStageTexDesc = auxtex::AuxTex();
+    }
+
+    // Owned upload target + its persistent texture view (safe to keep: the array is ours).
+    bool ensureStage(int w, int h, const FormatInfo& f)
+    {
+        if (myStage && myStageW == w && myStageH == h &&
+            myStageBits == f.bits && myStageNch == f.nch && myStageKind == f.kind)
             return true;
 
-        if (myStage)
-        {
-            cudaFreeArray(myStage);
-            myStage = nullptr;
-        }
+        releaseStage();
 
-        cudaChannelFormatDesc cd = myFloatData
-            ? cudaCreateChannelDesc(32, 32, 32, 32, cudaChannelFormatKindFloat)
-            : cudaCreateChannelDesc(8, 8, 8, 8, cudaChannelFormatKindUnsigned);
+        const int b = f.bits;
+        cudaChannelFormatDesc cd = cudaCreateChannelDesc(
+            b,
+            f.nch >= 2 ? b : 0,
+            f.nch >= 3 ? b : 0,
+            f.nch >= 4 ? b : 0,
+            f.kind);
+
         if (cudaMallocArray(&myStage, &cd, w, h, cudaArrayDefault) != cudaSuccess)
         {
             cudaGetLastError();
             myStage = nullptr;
             return false;
         }
-        myStageW = w;
-        myStageH = h;
-        myStageFloat = myFloatData;
+        myStageTex = makeAuxTex(myStage, f.fixedPoint);
+        if (!myStageTex)
+        {
+            cudaFreeArray(myStage);
+            myStage = nullptr;
+            return false;
+        }
+
+        myStageW = w; myStageH = h;
+        myStageBits = f.bits; myStageNch = f.nch; myStageKind = f.kind;
+
+        myStageTexDesc.tex    = myStageTex;
+        myStageTexDesc.width  = w;
+        myStageTexDesc.height = h;
+        myStageTexDesc.nch    = f.nch;
+        myStageTexDesc.sem    = f.sem;
+        myStageTexDesc.bgra   = f.bgra;
         return true;
     }
 
     const TD::OP_TOPInput*      myInput     = nullptr;   // valid within one cook
     const TD::OP_CUDAArrayInfo* myArrayInfo = nullptr;   // valid within one cook
-    bool                        myFloatData = false;
-    bool                        myDirectOk  = false;     // zero-copy has worked; skip downloads
-    AuxPath                     myPath      = AuxPath::None;
 
-    TD::OP_SmartRef<TD::OP_TOPDownloadResult> myNewDL;   // started this cook
-    TD::OP_SmartRef<TD::OP_TOPDownloadResult> myPrevDL;  // ready for next cook
-    TD::OP_SmartRef<TD::OP_TOPDownloadResult> myUsedDL;  // keeps upload source alive
+    // Zero-copy success is trusted for exactly one cook, never latched permanently.
+    bool                        myZeroCopyLastCook = false;
+    AuxPath                     myPath = AuxPath::None;
 
-    cudaArray_t         myStage      = nullptr;          // owned upload target
-    int                 myStageW     = 0;
-    int                 myStageH     = 0;
-    bool                myStageFloat = false;
-    cudaTextureObject_t myTex        = 0;
+    TD::OP_SmartRef<TD::OP_TOPDownloadResult> myNewDL;   // issued this cook
+    TD::OP_SmartRef<TD::OP_TOPDownloadResult> myPrevDL;  // ready for the next cook
+    TD::OP_SmartRef<TD::OP_TOPDownloadResult> myUsedDL;  // keeps the upload source alive
+
+    cudaTextureObject_t myZeroTex = 0;          // view of TD's array, per cook
+
+    cudaArray_t         myStage   = nullptr;    // owned upload target
+    cudaTextureObject_t myStageTex = 0;         // persistent view of myStage
+    auxtex::AuxTex      myStageTexDesc;         // what the kernels get for the staged path
+    bool                myStageReady = false;   // holds at least one uploaded frame
+    int                 myStageW = 0, myStageH = 0;
+    int                 myStageBits = 0, myStageNch = 0;
+    cudaChannelFormatKind myStageKind = cudaChannelFormatKindUnsigned;
 };
 
 } // namespace auxsrc

@@ -8,7 +8,7 @@
 #include <algorithm>
 
 // keep in sync with customOPInfo.major/minorVersion below
-static const char* kVersion = "2.1.0";
+static const char* kVersion = "2.1.1";
 
 extern "C"
 {
@@ -151,12 +151,11 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const OP_CUDAArrayInfo* inputArrayInfo = topInput->getCUDAArray(acquireInfo, nullptr);
 
     // Optional aux inputs (2 = depth, 3 = mask), probed independently so a mask with no
-    // depth connected still works. request() tries the zero-copy CUDA acquisition and,
-    // until that ever succeeds, also starts an asynchronous download fallback — TD
-    // 2025.32050 only maps the FIRST input's cudaArray, so aux inputs normally arrive
-    // through the download path (one frame late, stall-free).
-    myDepthSrc.request(inputs, 1, /*floatData=*/true,  myStream);
-    myMaskSrc.request(inputs, 2, /*floatData=*/false, myStream);
+    // depth connected still works. TD 2025.32050 maps aux inputs into CUDA only
+    // intermittently, so request() asks for the zero-copy array and also queues a
+    // native-format download to fall back on (one frame late, stall-free).
+    myDepthSrc.request(inputs, 1, myStream);
+    myMaskSrc.request(inputs, 2, myStream);
 
     const OP_CUDAArrayInfo* outputArrayInfo = output->createCUDAArray(info, nullptr);
     if (!outputArrayInfo)
