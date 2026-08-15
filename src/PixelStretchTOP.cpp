@@ -8,7 +8,7 @@
 #include <algorithm>
 
 // keep in sync with customOPInfo.major/minorVersion below
-static const char* kVersion = "2.4.0";
+static const char* kVersion = "2.5.0";
 
 extern "C"
 {
@@ -32,7 +32,7 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
     info->customOPInfo.maxInputs = 3;
 
     info->customOPInfo.majorVersion = 2;
-    info->customOPInfo.minorVersion = 4;
+    info->customOPInfo.minorVersion = 5;
 }
 
 DLLEXPORT TOP_CPlusPlusBase*
@@ -151,9 +151,9 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     const OP_CUDAArrayInfo* inputArrayInfo = topInput->getCUDAArray(acquireInfo, nullptr);
 
     // Optional aux inputs (2 = depth, 3 = mask), probed independently so a mask with no
-    // depth connected still works. TD 2025.32050 maps aux inputs into CUDA only
-    // intermittently, so request() asks for the zero-copy array and also queues a
-    // native-format download to fall back on (one frame late, stall-free).
+    // depth connected still works. GPU only: request() just asks TD for the cudaArray. It
+    // must never read the texture back to the host — that would block the cook until
+    // whatever produced the aux input (a depth network, for instance) had finished.
     myDepthSrc.request(inputs, 1, myStream);
     myMaskSrc.request(inputs, 2, myStream);
 
@@ -218,20 +218,20 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     }
 
     // Aux resolution needs the CUDA context (texture views / fallback uploads).
-    const auxsrc::AuxStatus depthSt = myDepthSrc.resolve(p.depthTex, myStream);
-    const auxsrc::AuxStatus maskSt  = myMaskSrc.resolve(p.maskTex,  myStream);
+    const auxsrc::AuxStatus depthSt = myDepthSrc.resolve(p.depthTex);
+    const auxsrc::AuxStatus maskSt  = myMaskSrc.resolve(p.maskTex);
     if      (depthSt == auxsrc::AuxStatus::BadFormat)
         myError = "Depth input (2): unsupported pixel format (RGB10A2 / RGB11Float). "
                   "Any Mono/RG/RGBA TOP in 8-bit, 16-bit or float works.";
-    else if (depthSt == auxsrc::AuxStatus::Failed)
-        myError = "Depth input (2) could not be read: CUDA mapping and the download "
-                  "fallback both failed.";
+    else if (depthSt == auxsrc::AuxStatus::NotMapped)
+        myError = "Depth input (2): TouchDesigner did not map this texture into CUDA. "
+                  "Put a Null TOP directly before this input.";
     else if (maskSt == auxsrc::AuxStatus::BadFormat)
         myError = "Mask input (3): unsupported pixel format (RGB10A2 / RGB11Float). "
                   "Any Mono/RG/RGBA TOP in 8-bit, 16-bit or float works.";
-    else if (maskSt == auxsrc::AuxStatus::Failed)
-        myError = "Mask input (3) could not be read: CUDA mapping and the download "
-                  "fallback both failed.";
+    else if (maskSt == auxsrc::AuxStatus::NotMapped)
+        myError = "Mask input (3): TouchDesigner did not map this texture into CUDA. "
+                  "Put a Null TOP directly before this input.";
 
     // swallow benign sticky error from surface (re)creation so process() reports only this cook
     cudaGetLastError();
@@ -251,8 +251,7 @@ PixelStretchTOP::getErrorString(OP_String* error, void*)
 }
 
 // Info CHOP: how each optional aux input was read this cook.
-//   0 = not connected, 1 = zero-copy CUDA array, 2 = download fallback,
-//   3 = reused last staged frame, 4 = failed, 5 = cached (input did not recook)
+//   0 = not connected, 1 = zero-copy CUDA array, 2 = TD did not map it
 int32_t
 PixelStretchTOP::getNumInfoCHOPChans(void*)
 {
