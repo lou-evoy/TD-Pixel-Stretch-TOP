@@ -170,6 +170,14 @@ __global__ void ingestKernel(
     cudaSurfaceObject_t inSurf, int width, int height, Axis axis, bool bgra,
     Channel criterion, int keptThreshInt, bool wantFwd, bool wantBack,
     const uint8_t* __restrict__ region, bool confine,
+    // Bleed mode needs only THIS pixel's region membership, never its neighbours', so it
+    // is computed inline here and the separate regionKernel pass is skipped entirely.
+    // 'inlineRegion' is false when region[] was precomputed (confine, which needs
+    // neighbours) or when no aux input is active at all.
+    bool inlineRegion,
+    auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
+    float depthValue, float depthTol, float depthMin, float depthMax,
+    auxtex::AuxTex maskTex, float maskThreshold,
     uint16_t* __restrict__ scan, uint16_t* __restrict__ scanBack)
 {
     int N = width * height;
@@ -187,7 +195,20 @@ __global__ void ingestKernel(
         int critByte = (int)(fminf(fmaxf(crit, 0.0f), 1.0f) * 255.0f + 0.5f);
         int pos = k - (k / L) * L;
 
-        bool inRegion = (region == nullptr) || (region[k] != 0u);
+        bool inRegion;
+        if (inlineRegion)
+        {
+            inRegion = depthPasses(depthTex, depthCmp, depthChan,
+                                   depthValue, depthTol, depthMin, depthMax,
+                                   x, y, width, height);
+            if (inRegion && maskTex.tex != 0)
+                inRegion = auxtex::auxMaskValue(
+                               auxtex::auxSample(maskTex, x, y, width, height)) > maskThreshold;
+        }
+        else
+        {
+            inRegion = (region == nullptr) || (region[k] != 0u);
+        }
         bool survive  = inRegion && (critByte > keptThreshInt);
 
         // forward segments start at the line start; backward ones start at the line end
@@ -393,8 +414,15 @@ cudaError_t PixelStretcher::process(
            (p.depthTex.tex != 0 && p.depthCompare != DepthCompare::Off)
         || (p.maskTex.tex  != 0);
 
+    // Only 'confine' needs a materialised region array: it reads neighbouring pixels to
+    // place segment heads at region edges, and the write kernel needs it to pass
+    // out-of-region pixels through. Bleed reads only the current pixel, so the region is
+    // folded into ingest and this whole pass over the frame disappears.
+    const bool inlineRegion = regionActive && !p.confine;
+    const bool needRegionPass = regionActive && p.confine;
+
     const uint8_t* regionPtr = nullptr;
-    if (regionActive)
+    if (needRegionPass)
     {
         regionKernel<<<grid, BS, 0, stream>>>(
             W, H, p.axis,
@@ -407,7 +435,11 @@ cudaError_t PixelStretcher::process(
 
     ingestKernel<<<grid, BS, 0, stream>>>(
         inSurf, W, H, p.axis, p.bgra, p.criterion, keptThreshInt, runFwd, runBack,
-        regionPtr, p.confine, myScan, myScanBack);
+        regionPtr, p.confine, inlineRegion,
+        p.depthTex, p.depthCompare, p.depthChannel,
+        p.depthValue, p.depthTol, p.depthMin, p.depthMax,
+        p.maskTex, p.maskThreshold,
+        myScan, myScanBack);
     PS_CUDA_CHECK_LAUNCH(outError);
 
     // forward scan: last survivor at/before each pixel

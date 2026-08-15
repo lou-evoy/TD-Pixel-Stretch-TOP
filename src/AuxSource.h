@@ -199,6 +199,27 @@ public:
                     t.sem    = f.sem;
                     t.bgra   = f.bgra;
                     myZeroCopyLastCook = true;   // trusted for the next cook only
+
+                    // Mirror it into the staged array with a device-to-device copy: it
+                    // never leaves the GPU, so it is nearly free, and it means a later
+                    // zero-copy failure falls back to a one-frame-old frame instead of
+                    // having to stall on a fresh readback.
+                    const int w = (int)myArrayInfo->textureDesc.width;
+                    const int h = (int)myArrayInfo->textureDesc.height;
+                    if (ensureStage(w, h, f))
+                    {
+                        if (cudaMemcpy2DArrayToArray(
+                                myStage, 0, 0, myArrayInfo->cudaArray, 0, 0,
+                                (size_t)w * (size_t)f.bytes, (size_t)h,
+                                cudaMemcpyDeviceToDevice) == cudaSuccess)
+                            myStageReady = true;
+                        else
+                            cudaGetLastError();
+                    }
+                    // the staged copy now carries the pixels; nothing in flight is needed
+                    myPrevDL.release();
+                    myUsedDL.release();
+
                     myPath = AuxPath::ZeroCopy;
                     return AuxStatus::Ok;
                 }
@@ -221,10 +242,26 @@ public:
             return AuxStatus::Ok;
         }
 
-        // ---- path 2: consume the previous cook's download ----
-        myUsedDL = myPrevDL ? myPrevDL : myNewDL;
-        if (myNewDL)
-            myPrevDL = myNewDL;
+        // ---- path 2: consume a download issued on an EARLIER cook ----
+        // getData() blocks until the readback has landed. A download issued on THIS cook
+        // has not landed yet, so consuming it stalls the cook for the full GPU->CPU
+        // transfer — the thing that made depth/mask feel expensive. Only ever do that to
+        // bootstrap the very first frame, when there is nothing staged to show instead.
+        if (myPrevDL)
+        {
+            myUsedDL = myPrevDL;
+            myPrevDL = myNewDL;          // this cook's request becomes next cook's ready one
+        }
+        else if (!myStageReady && myNewDL)
+        {
+            myUsedDL = myNewDL;          // one-time bootstrap; accepts a single stall
+            myPrevDL.release();
+        }
+        else
+        {
+            myUsedDL.release();
+            myPrevDL = myNewDL;          // prime the pipeline, show the staged frame below
+        }
         myNewDL.release();
 
         if (myUsedDL)

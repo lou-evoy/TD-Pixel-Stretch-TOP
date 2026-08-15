@@ -8,7 +8,7 @@
 #include <algorithm>
 
 // keep in sync with customOPInfo.major/minorVersion below
-static const char* kVersion = "2.3.0";
+static const char* kVersion = "2.4.0";
 
 extern "C"
 {
@@ -32,7 +32,7 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
     info->customOPInfo.maxInputs = 3;
 
     info->customOPInfo.majorVersion = 2;
-    info->customOPInfo.minorVersion = 3;
+    info->customOPInfo.minorVersion = 4;
 }
 
 DLLEXPORT TOP_CPlusPlusBase*
