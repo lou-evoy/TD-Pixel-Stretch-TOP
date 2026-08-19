@@ -6,9 +6,10 @@
 #include <cassert>
 #include <cstdio>
 #include <algorithm>
+#include <cmath>
 
 // keep in sync with customOPInfo.major/minorVersion below
-static const char* kVersion = "2.5.0";
+static const char* kVersion = "3.0.0";
 
 extern "C"
 {
@@ -27,12 +28,14 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
     info->customOPInfo.authorName->setString("SAT");
     info->customOPInfo.authorEmail->setString("levoy@sat.qc.ca");
 
-    // 1 required image input; 2 = optional depth map, 3 = optional mask
+    // Exactly one input, on purpose. Depth and mask arrive through parameters because asking
+    // TouchDesigner for a second input hangs it (AuxSource.h). Capping this at 1 makes that
+    // hang unreachable instead of leaving two connectors that would trigger it.
     info->customOPInfo.minInputs = 1;
-    info->customOPInfo.maxInputs = 3;
+    info->customOPInfo.maxInputs = 1;
 
-    info->customOPInfo.majorVersion = 2;
-    info->customOPInfo.minorVersion = 5;
+    info->customOPInfo.majorVersion = 3;
+    info->customOPInfo.minorVersion = 0;
 }
 
 DLLEXPORT TOP_CPlusPlusBase*
@@ -84,6 +87,7 @@ PixelStretchTOP::~PixelStretchTOP()
     if (myInputSurface)  cudaDestroySurfaceObject(myInputSurface);
     if (myOutputSurface) cudaDestroySurfaceObject(myOutputSurface);
     if (myStream)        cudaStreamDestroy(myStream);
+    // myStretcher frees its buffers
 }
 
 void
@@ -98,9 +102,11 @@ PixelStretchTOP::getGeneralInfo(TOP_GeneralInfo* ginfo, const OP_Inputs* inputs,
 void
 PixelStretchTOP::getInfoPopupString(OP_String* info, void*)
 {
-    char buf[128];
+    char buf[192];
     snprintf(buf, sizeof(buf),
-             "Pixel Stretch v%s\nIn 1: image   In 2: depth map   In 3: mask", kVersion);
+             "Pixel Stretch v%s\n"
+             "Input 1: image. Depth and mask are set by the Depth TOP / Mask TOP parameters.",
+             kVersion);
     info->setString(buf);
 }
 
@@ -108,6 +114,7 @@ void
 PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 {
     myError = nullptr;
+    myWarning = nullptr;
     inputs->enablePar("Version", false);   // read-only
 
     if (inputs->getNumInputs() < 1)
@@ -135,27 +142,31 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         myError = "Input must be 8-bit RGBA/BGRA (BGRA8Fixed or RGBA8Fixed).";
         return;
     }
-    if ((int)inDesc.width > pixelstretch::kMaxDim || (int)inDesc.height > pixelstretch::kMaxDim)
+    // The bound is on the axis being stretched, not on both dimensions, so read the axis here.
+    const pixelstretch::Axis axisPar =
+        (pixelstretch::Axis)std::clamp(inputs->getParInt("Axis"), 0, 1);
     {
-        myError = "Resolution exceeds the 16384-pixel limit.";
-        return;
+        const char* why = nullptr;
+        if (!pixelstretch::supportedResolution((int)inDesc.width, (int)inDesc.height,
+                                               axisPar, &why))
+        {
+            myError = why;
+            return;
+        }
     }
 
     TOP_CUDAOutputInfo info;
     info.textureDesc = inDesc;
     info.stream      = myStream;
 
-    // all input/param queries BEFORE beginCUDAOperations()
+    // Every inputs->* and TOP acquisition happens BEFORE beginCUDAOperations().
     OP_CUDAAcquireInfo acquireInfo;
     acquireInfo.stream = myStream;
     const OP_CUDAArrayInfo* inputArrayInfo = topInput->getCUDAArray(acquireInfo, nullptr);
 
-    // Optional aux inputs (2 = depth, 3 = mask), probed independently so a mask with no
-    // depth connected still works. GPU only: request() just asks TD for the cudaArray. It
-    // must never read the texture back to the host — that would block the cook until
-    // whatever produced the aux input (a depth network, for instance) had finished.
-    myDepthSrc.request(inputs, 1, myStream);
-    myMaskSrc.request(inputs, 2, myStream);
+    // Depth and mask: referenced TOPs, acquired zero-copy exactly like the image.
+    myDepthSrc.requestPar(inputs, "Depthtop", myStream);
+    myMaskSrc.requestPar(inputs, "Masktop", myStream);
 
     const OP_CUDAArrayInfo* outputArrayInfo = output->createCUDAArray(info, nullptr);
     if (!outputArrayInfo)
@@ -168,7 +179,7 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     p.width     = (int)inDesc.width;
     p.height    = (int)inDesc.height;
     p.bgra      = (inDesc.pixelFormat == OP_PixelFormat::BGRA8Fixed);
-    p.axis      = (pixelstretch::Axis)   std::clamp(inputs->getParInt("Axis"), 0, 1);
+    p.axis      = axisPar;
     p.order     = (pixelstretch::Order)  std::clamp(inputs->getParInt("Order"), 0, 1);
     p.criterion = (pixelstretch::Channel)std::clamp(inputs->getParInt("Threshcrit"), 0, 7);
     p.threshold = (float)std::clamp(inputs->getParDouble("Threshold"), 0.0, 1.0);
@@ -179,11 +190,14 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     p.depthCompare = (pixelstretch::DepthCompare)std::clamp(inputs->getParInt("Depthcompare"), 0, 4);
     p.depthChannel = (pixelstretch::Channel)     std::clamp(inputs->getParInt("Depthchannel"), 0, 7);
-    p.depthValue   = (float)std::clamp(inputs->getParDouble("Depthvalue"), 0.0, 1.0);
-    p.depthTol     = (float)std::clamp(inputs->getParDouble("Depthtolerance"), 0.0, 1.0);
+    // Depth values are deliberately NOT clamped to 0..1. A 32-bit float depth input can carry
+    // metres, disparity, or any other unbounded scale, and clamping here would collapse every
+    // comparison against such a map into the 0..1 window.
+    p.depthValue   = (float)inputs->getParDouble("Depthvalue");
+    p.depthTol     = fabsf((float)inputs->getParDouble("Depthtolerance"));
     {
-        float lo = (float)std::clamp(inputs->getParDouble("Depthrange", 0), 0.0, 1.0);
-        float hi = (float)std::clamp(inputs->getParDouble("Depthrange", 1), 0.0, 1.0);
+        const float lo = (float)inputs->getParDouble("Depthrange", 0);
+        const float hi = (float)inputs->getParDouble("Depthrange", 1);
         p.depthMin = std::min(lo, hi);   // tolerate an inverted range
         p.depthMax = std::max(lo, hi);
     }
@@ -200,6 +214,15 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         inputs->enablePar("Depthrange",     isRange);
     }
 
+    // A referenced depth TOP that the comparison will ignore is almost certainly a mistake.
+    if (p.depthCompare == pixelstretch::DepthCompare::Off &&
+        myDepthSrc.path() != auxsrc::AuxPath::None)
+        myWarning = "A Depth TOP is referenced but Depth Compare is Off, so it is ignored.";
+
+    // ---- CUDA: cudaArray pointers become valid here -----------------------------------
+    // Everything from here to endCUDAOperations() must be CUDA work only, and must never
+    // block the host: begin/end wrap TouchDesigner's Vulkan-CUDA semaphore handshake, and a
+    // host-side wait inside that window deadlocks the application.
     if (!myContext->beginCUDAOperations(nullptr))
     {
         myError = "beginCUDAOperations() failed.";
@@ -217,30 +240,35 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         myInputSurface = 0;
     }
 
-    // Aux resolution needs the CUDA context (texture views / fallback uploads).
+    // Building the texture views needs the CUDA context, so it happens inside the bracket.
     const auxsrc::AuxStatus depthSt = myDepthSrc.resolve(p.depthTex);
     const auxsrc::AuxStatus maskSt  = myMaskSrc.resolve(p.maskTex);
     if      (depthSt == auxsrc::AuxStatus::BadFormat)
-        myError = "Depth input (2): unsupported pixel format (RGB10A2 / RGB11Float). "
+        myError = "Depth TOP: unsupported pixel format (RGB10A2 / RGB11Float). "
                   "Any Mono/RG/RGBA TOP in 8-bit, 16-bit or float works.";
     else if (depthSt == auxsrc::AuxStatus::NotMapped)
-        myError = "Depth input (2): TouchDesigner did not map this texture into CUDA. "
-                  "Put a Null TOP directly before this input.";
+        myError = "Depth TOP: TouchDesigner did not map this texture into CUDA. "
+                  "Put a Null TOP between it and this node.";
     else if (maskSt == auxsrc::AuxStatus::BadFormat)
-        myError = "Mask input (3): unsupported pixel format (RGB10A2 / RGB11Float). "
+        myError = "Mask TOP: unsupported pixel format (RGB10A2 / RGB11Float). "
                   "Any Mono/RG/RGBA TOP in 8-bit, 16-bit or float works.";
     else if (maskSt == auxsrc::AuxStatus::NotMapped)
-        myError = "Mask input (3): TouchDesigner did not map this texture into CUDA. "
-                  "Put a Null TOP directly before this input.";
+        myError = "Mask TOP: TouchDesigner did not map this texture into CUDA. "
+                  "Put a Null TOP between it and this node.";
 
-    // swallow benign sticky error from surface (re)creation so process() reports only this cook
+    // Swallow any benign sticky error from surface re-creation, so process() reports only
+    // what happened on this cook.
     cudaGetLastError();
 
     const char* algoError = nullptr;
     myStretcher.process(myInputSurface, myOutputSurface, p, myStream, &algoError);
-    if (algoError)
+    // Do not overwrite an aux diagnostic set above: "put a Null TOP between it and this
+    // node" tells the user what to fix, and a generic kernel error does not.
+    if (algoError && !myError)
         myError = algoError;
 
+    // Work is left queued on the stream on purpose. TouchDesigner orders it through the
+    // semaphores it signals here; waiting for it on the host would deadlock.
     myContext->endCUDAOperations(nullptr);
 }
 
@@ -250,8 +278,30 @@ PixelStretchTOP::getErrorString(OP_String* error, void*)
     error->setString(myError);
 }
 
-// Info CHOP: how each optional aux input was read this cook.
-//   0 = not connected, 1 = zero-copy CUDA array, 2 = TD did not map it
+void
+PixelStretchTOP::getWarningString(OP_String* warning, void*)
+{
+    warning->setString(myWarning);
+}
+
+// Name shown when hovering the input connector (TD 2025.33070+ API).
+void
+PixelStretchTOP::inputConnectorLabel(int index, OP_InputLabel* inputLabel, void*)
+{
+    // OP_InputLabel::label has no initialiser in the SDK header ("OP_String* label;", with
+    // only reserved[] zeroed), so nothing in the type guarantees it is set -- TouchDesigner
+    // fills it in before the callback, and in practice always does. The check below is cheap
+    // insurance against a null, and that is all it is: it cannot catch a non-null garbage
+    // pointer, so do not read it as proof this callback is safe against a broken host.
+    if (!inputLabel || !inputLabel->label)
+        return;
+
+    if (index == 0)
+        inputLabel->label->setString("Image");
+}
+
+// Info CHOP: how each referenced aux TOP was read this cook.
+//   0 = not referenced, 1 = zero-copy CUDA array, 2 = TouchDesigner did not map it
 int32_t
 PixelStretchTOP::getNumInfoCHOPChans(void*)
 {
@@ -263,12 +313,12 @@ PixelStretchTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
 {
     if (index == 0)
     {
-        chan->name->setString("depth_input_path");
+        chan->name->setString("depth_top_path");
         chan->value = (float)(int32_t)myDepthSrc.path();
     }
     else
     {
-        chan->name->setString("mask_input_path");
+        chan->name->setString("mask_top_path");
         chan->value = (float)(int32_t)myMaskSrc.path();
     }
 }
@@ -369,6 +419,13 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
                                 "Red", "Green", "Blue", "Alpha" };
     const char* depthPage = "Depth";
     {
+        OP_StringParameter sp("Depthtop");
+        sp.label = "Depth TOP";
+        sp.page  = depthPage;
+        OP_ParAppendResult r2 = manager->appendTOP(sp);
+        assert(r2 == OP_ParAppendResult::Success);
+    }
+    {
         OP_StringParameter sp("Depthcompare");
         sp.label = "Depth Compare";
         sp.page  = depthPage;
@@ -391,9 +448,11 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         np.label = "Depth Value";
         np.page  = depthPage;
         np.defaultValues[0] = 0.5;
-        np.minValues[0] = 0.0;  np.maxValues[0] = 1.0;
+        // Sliders cover the usual normalised 0..1 depth map, but the value is NOT clamped:
+        // a 32-bit float input can carry metres, disparity, or any other unbounded scale,
+        // and typing a number outside the slider must keep working.
         np.minSliders[0] = 0.0; np.maxSliders[0] = 1.0;
-        np.clampMins[0] = true; np.clampMaxes[0] = true;
+        np.clampMins[0] = false; np.clampMaxes[0] = false;
         OP_ParAppendResult res = manager->appendFloat(np);
         assert(res == OP_ParAppendResult::Success);
     }
@@ -402,9 +461,8 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         np.label = "Depth Tolerance";
         np.page  = depthPage;
         np.defaultValues[0] = 0.05;
-        np.minValues[0] = 0.0;  np.maxValues[0] = 1.0;
         np.minSliders[0] = 0.0; np.maxSliders[0] = 0.5;
-        np.clampMins[0] = true; np.clampMaxes[0] = true;
+        np.clampMins[0] = false; np.clampMaxes[0] = false;
         OP_ParAppendResult res = manager->appendFloat(np);
         assert(res == OP_ParAppendResult::Success);
     }
@@ -412,12 +470,11 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         OP_NumericParameter np("Depthrange");
         np.label = "Depth Range";
         np.page  = depthPage;
-        np.defaultValues[0] = 0.4;  np.defaultValues[1] = 0.6;
+        np.defaultValues[0] = 0.25;  np.defaultValues[1] = 0.75;
         for (int i = 0; i < 2; ++i)
         {
-            np.minValues[i] = 0.0;  np.maxValues[i] = 1.0;
             np.minSliders[i] = 0.0; np.maxSliders[i] = 1.0;
-            np.clampMins[i] = true; np.clampMaxes[i] = true;
+            np.clampMins[i] = false; np.clampMaxes[i] = false;
         }
         OP_ParAppendResult res = manager->appendFloat(np, 2);
         assert(res == OP_ParAppendResult::Success);
@@ -425,6 +482,13 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
 
     // ---------------------------- Mask (input 3) -----------------------------
     const char* maskPage = "Mask";
+    {
+        OP_StringParameter sp("Masktop");
+        sp.label = "Mask TOP";
+        sp.page  = maskPage;
+        OP_ParAppendResult r2 = manager->appendTOP(sp);
+        assert(r2 == OP_ParAppendResult::Success);
+    }
     {
         OP_NumericParameter np("Maskthreshold");
         np.label = "Mask Threshold";
@@ -442,7 +506,7 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         OP_NumericParameter np("Confine");
         np.label = "Confine To Region";
         np.page  = maskPage;
-        np.defaultValues[0] = 0.0;
+        np.defaultValues[0] = 1.0;
         OP_ParAppendResult res = manager->appendToggle(np);
         assert(res == OP_ParAppendResult::Success);
     }

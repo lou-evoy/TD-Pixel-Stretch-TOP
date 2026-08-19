@@ -12,14 +12,22 @@
 
 namespace pixelstretch {
 
-// max image dimension
-static constexpr int kMaxDim = 16384;
+// No dimension or aspect limit. The scan element carries a within-line position, and its
+// width is chosen per frame from the line length: 2 bytes up to 16384, 4 bytes beyond, which
+// reaches 2^30. So a short line never pays for a long one and a long one still works. The only
+// bound is the total pixel count, because the scan takes an int item count. Memory is the real
+// practical ceiling well before that.
+static constexpr int64_t kMaxPixels = 2147483391ll;   // CUB's int item-count limit
+
 
 enum class Axis : int32_t
 {
     Horizontal = 0,   // along rows; line length = width
     Vertical   = 1,   // along columns; line length = height
 };
+
+// True when this resolution can be stretched along 'axis'. On false, *why gets a message.
+bool supportedResolution(int width, int height, Axis axis, const char** why);
 
 // fill direction: Ascending = survivor before (forward), Descending = survivor after (backward)
 enum class Order : int32_t
@@ -70,15 +78,16 @@ struct Params
     Channel      depthChannel = Channel::Red;   // depth maps usually carry depth in R
     float        depthValue   = 0.5f;           // Less / Greater / Equal
     float        depthTol     = 0.05f;          // Equal
-    float        depthMin     = 0.4f;           // Range
-    float        depthMax     = 0.6f;           // Range
+    float        depthMin     = 0.25f;          // Range
+    float        depthMax     = 0.75f;          // Range
     float        maskThreshold = 0.5f;
 
-    // false (default): the smear escapes the region and keeps filling to the end of the
-    //   line, so region colour bleeds across the rest of the image.
-    // true: the effect is clipped to the region — fills stop at its edges and every pixel
-    //   outside passes through untouched.
-    bool         confine      = false;
+    // Governs the MASK gate only; the depth gate always confines.
+    // true (default): the effect is clipped to the mask — fills stop at its edges, the
+    //   stretch and its fade are sized to the span, and every pixel outside passes through.
+    // false: the smear escapes the mask and keeps filling across the image; wherever it
+    //   does not reach, the original pixel stands.
+    bool         confine      = true;
 
     auxtex::AuxTex depthTex;   // surf == 0 => not connected
     auxtex::AuxTex maskTex;
@@ -108,17 +117,23 @@ public:
                         const char** outError);
 
 private:
-    cudaError_t ensureCapacity(int width, int height, const char** outError);
+    cudaError_t ensureCapacity(int width, int height, Axis axis, const char** outError);
     void        freeAll();
 
     int64_t              myCapacity     = 0;
     // forward: position of the last survivor at/before each pixel (see PixelStretchCUDA.cu
     // for why the colour is not carried through the scan)
-    uint16_t*            myScan         = nullptr;   // [N]
+    // Untyped because the element is 2 or 4 bytes depending on the line length; see
+    // myElemBytes and the Elem<> traits in PixelStretchCUDA.cu.
+    void*                myScan         = nullptr;   // [N]
     // backward: position of the next survivor at/after each pixel
-    uint16_t*            myScanBack     = nullptr;   // [N]
-    // [N] 1 where the pixel passes depth + mask; nullptr-equivalent when neither is wired
+    void*                myScanBack     = nullptr;   // [N]
+    // [N] confine only: carries each pixel the position of its region span's far edge, so
+    // a stretch with no next survivor is sized to the region rather than to the image edge
+    void*                mySpan         = nullptr;
+    // [N] bit0 = passes depth, bit1 = passes mask; null when neither input is wired
     uint8_t*             myRegion       = nullptr;
+    int                  myElemBytes    = 0;   // 2 => lines <= 16384, 4 => beyond
     void*                myCubTemp      = nullptr;
     size_t               myCubTempBytes = 0;
 };

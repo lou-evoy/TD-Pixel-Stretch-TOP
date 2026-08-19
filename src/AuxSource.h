@@ -22,6 +22,7 @@
 #include "cuda_runtime.h"
 
 #include <cstring>
+#include <utility>
 
 namespace auxsrc {
 
@@ -66,6 +67,8 @@ describeFormat(TD::OP_PixelFormat pf, int& nch, bool& fixedPoint,
     return true;
 }
 
+
+
 class AuxSource
 {
 public:
@@ -77,6 +80,19 @@ public:
 
     AuxPath path() const { return myPath; }
 
+    // DO NOT USE on TouchDesigner 2025.33070. Kept only so the connector route can be
+    // restored in one line if Derivative fixes the underlying bug.
+    //
+    // Asking TouchDesigner for a SECOND input in a cook -- even just getInputTOP(), without
+    // any CUDA acquisition -- makes its own beginCUDAOperations() never return. Established by
+    // step-tracing the live node: the trace reaches "before beginCUDAOperations" and stops,
+    // both with the aux acquired zero-copy AND with a variant that only called getInputTOP()
+    // and read the texture back through downloadTexture(). See forum topic 966070, which
+    // Derivative acknowledged and said was fixed in 2025.32401. It is not fixed here.
+    //
+    // Use requestPar() instead: a TOP-reference parameter is not one of the node's inputs, so
+    // TouchDesigner never builds the second-input state it then hangs on.
+    //
     // Call BEFORE beginCUDAOperations(). Pure bookkeeping: no copies, no synchronization.
     void request(const TD::OP_Inputs* inputs, int slot, cudaStream_t stream)
     {
@@ -91,6 +107,47 @@ public:
         acquire.stream = stream;
         myArrayInfo = myInput->getCUDAArray(acquire, nullptr);
     }
+
+    // Acquire from a TOP-REFERENCE PARAMETER instead of a wired connector.
+    //
+    // getParTOP() is a different entry point in TouchDesigner from getInputTOP(), and the
+    // wired-input route is what hangs inside beginCUDAOperations() once a second input is
+    // acquired. A referenced TOP is not one of the node's inputs at all, so TD has no second
+    // input acquisition to mismanage. That makes this worth having even though it is a less
+    // tidy way to wire a patch.
+    //
+    // Returns true when a TOP was actually referenced, so the caller can fall back to the
+    // connector when the parameter is empty.
+    bool requestPar(const TD::OP_Inputs* inputs, const char* parName, cudaStream_t stream)
+    {
+        myArrayInfo = nullptr;
+        myViaPar = false;
+        myInput = inputs->getParTOP(parName);
+        if (myInput && myInput->textureDesc.texDim != TD::OP_TexDim::e2D)
+            myInput = nullptr;
+        if (!myInput)
+            return false;
+
+        TD::OP_CUDAAcquireInfo acquire;
+        acquire.stream = stream;
+        myArrayInfo = myInput->getCUDAArray(acquire, nullptr);
+        myViaPar = true;
+        return true;
+    }
+
+    // True when this cook acquired through the parameter rather than the connector.
+    bool viaPar() const { return myViaPar; }
+
+    // Stand in for request() on a cook that will not sample this input at all. Leaves the
+    // input untouched -- notably it does NOT call getInputTOP() -- and makes the following
+    // resolve() report NotConnected, so the kernels see a null texture and skip it.
+    void forget()
+    {
+        myInput = nullptr;
+        myArrayInfo = nullptr;
+        myViaPar = false;   // or viaPar() would still describe the source we just dropped
+    }
+
 
     // Call AFTER beginCUDAOperations(), when the cudaArray pointer has been filled in.
     AuxStatus resolve(auxtex::AuxTex& t)
@@ -157,10 +214,13 @@ private:
         if (myTex) { cudaDestroyTextureObject(myTex); myTex = 0; }
     }
 
+
     const TD::OP_TOPInput*      myInput     = nullptr;   // valid within one cook
     const TD::OP_CUDAArrayInfo* myArrayInfo = nullptr;   // valid within one cook
     cudaTextureObject_t         myTex       = 0;
     AuxPath                     myPath      = AuxPath::None;
+    bool                        myViaPar    = false;
+
 };
 
 } // namespace auxsrc

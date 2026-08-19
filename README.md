@@ -3,10 +3,17 @@
 A custom TOP that propagates the last surviving pixel's color across the parts of each
 scanline removed by a threshold. The node allows for an optional fade-to-black and adjustable stretch length.
 
-**Inputs:** `1` image (required) · `2` depth map (optional) · `3` mask (optional).
-Depth and mask restrict *where* the stretch happens — compare depth with Less / Greater /
-Equal / Range, and threshold the mask — while **Confine To Region** decides whether the
-smear stops at the region's edge or escapes it and keeps filling to the end of each line.
+**Input:** one image. Depth and mask are optional and come from the **Depth TOP** and
+**Mask TOP** parameters rather than from input connectors — on TouchDesigner 2025.33070,
+asking a CUDA TOP for a second input hangs the application, and a referenced TOP is
+acquired the same zero-copy way with none of that risk.
+Depth and mask restrict *where* the stretch happens, and they behave differently. The depth
+comparison (Less / Greater / Equal / Range) **always confines** — pixels outside the selected
+slice are never touched and no smear crosses its edge. **Confine To Region** (on by default)
+governs the *mask* only: on, the smear stops at the mask edge and the stretch and its fade
+are sized to that span; off, it escapes and keeps filling, and wherever it does not reach the
+original pixel stands. Depth values are not clamped to 0–1, so a 32-bit float depth map in
+metres or disparity works as-is.
 
 ## Demo
 
@@ -18,13 +25,15 @@ https://github.com/user-attachments/assets/86fc6a35-1e2b-4fd0-95af-2d21d4f01ae9
   keeps it cheap.
 - **Allocate-once, zero-copy**, with built-in fade-to-black and stretch-length controls.
 
+**Resolution:** no dimension or aspect-ratio limit — the stretch scales to whatever the GPU can hold. The only bound is the total pixel count (just under 2.15 billion) and available VRAM, which the node checks up front and reports rather than stalling on.
+
 ## Getting the node
 
 The compiled plugin isn't distributed here — precompiled builds are available on **[Gumroad](https://louevoy.gumroad.com)**. To build it yourself, read on.
 
 ## Build it yourself
 
-**Requirements:** TouchDesigner 2025.32050+, CUDA Toolkit 12.8+, Visual Studio 2022/2026 (Desktop development with C++), CMake 3.24+, and an NVIDIA GPU (Turing / RTX 20 or newer).
+**Requirements:** TouchDesigner 2025.33070 or newer (requires `OP_CommonAPIVersion` 2 — will not load in 2025.32xxx), CUDA Toolkit 12.8+, Visual Studio 2022/2026 (Desktop development with C++), CMake 3.24+, and an NVIDIA GPU (Turing / RTX 20 or newer).
 
 The TD C++ SDK headers (`TOP_CPlusPlusBase.h`, `CPlusPlus_Common.h`) aren't in this repo — they ship with TouchDesigner at `<TD install>/Samples/CPlusPlus/CudaTOP`. Point `-DTD_SDK_DIR` there if your install isn't the default below.
 
@@ -32,7 +41,7 @@ Run from the **x64 Native Tools Command Prompt for VS** (a normal shell won't ha
 
 ```bat
 cmake -S . -B build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release ^
-      -DTD_SDK_DIR="C:/Program Files/Derivative/TouchDesigner/Samples/CPlusPlus/CudaTOP"
+      -DTD_SDK_DIR="C:/Program Files/Derivative/TouchDesigner.2025.33070/Samples/CPlusPlus/CudaTOP"
 cmake --build build
 ```
 
