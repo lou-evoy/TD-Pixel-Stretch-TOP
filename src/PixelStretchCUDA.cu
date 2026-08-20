@@ -73,25 +73,15 @@ struct StretchOp
     }
 };
 
-// Packed RGBA of the survivor at within-line position 'survivorPos' on line 'line'.
-static __device__ __forceinline__ uint32_t
+// The survivor's pixel at within-line position 'survivorPos' on line 'line', as raw bits.
+// Nothing here interprets it: a stretch that is not fading just moves the pixel.
+template <typename PX> static __device__ __forceinline__ PX
 survivorColor(cudaSurfaceObject_t inSurf, int line, int survivorPos, Axis axis)
 {
     int sx, sy;
     if (axis == Axis::Horizontal) { sx = survivorPos; sy = line; }
     else                          { sx = line;        sy = survivorPos; }
-    uchar4 c;
-    surf2Dread(&c, inSurf, sx * (int)sizeof(uchar4), sy, cudaBoundaryModeZero);
-    return (uint32_t)c.x | ((uint32_t)c.y << 8) | ((uint32_t)c.z << 16) | ((uint32_t)c.w << 24);
-}
-
-// The pixel exactly as it arrived, packed. Used to leave untouched areas alone.
-static __device__ __forceinline__ uint32_t
-inputColor(cudaSurfaceObject_t inSurf, int x, int y)
-{
-    uchar4 c;
-    surf2Dread(&c, inSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeZero);
-    return (uint32_t)c.x | ((uint32_t)c.y << 8) | ((uint32_t)c.z << 16) | ((uint32_t)c.w << 24);
+    return pixio::readPixel<PX>(inSurf, sx, sy);
 }
 
 // backward scan: same format/op, segHead at line end + reverse iterators -> next survivor
@@ -108,14 +98,6 @@ static __device__ __forceinline__ void lineOrderToXY(
     else                          { x = k / height; y = k - x * height; }
 }
 
-static __device__ __forceinline__ float4 toRGBA(uchar4 c, bool bgra)
-{
-    float r, g, b, a;
-    if (bgra) { b = c.x; g = c.y; r = c.z; a = c.w; }
-    else      { r = c.x; g = c.y; b = c.z; a = c.w; }
-    const float inv = 1.0f / 255.0f;
-    return make_float4(r * inv, g * inv, b * inv, a * inv);
-}
 
 // criterion scalar [0,1] (Rec.709 luma, HSV)
 static __device__ __forceinline__ float channelValue(float4 c, Channel chan)
@@ -222,9 +204,9 @@ __global__ void regionKernel(
 //    A pixel may survive only where BOTH gates are open. Segment heads go on every depth
 //    edge always, and on mask edges when confined, so a fill can never cross a boundary it
 //    is not allowed to.
-template <typename E>
+template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void ingestKernel(
-    cudaSurfaceObject_t inSurf, int width, int height, Axis axis, bool bgra,
+    cudaSurfaceObject_t inSurf, int width, int height, Axis axis,
     Channel criterion, int keptThreshInt, bool wantFwd, bool wantBack,
     const uint8_t* __restrict__ region, bool confine,
     // Bleed mode needs only THIS pixel's region membership, never its neighbours', so it
@@ -254,12 +236,18 @@ __global__ void ingestKernel(
         int x, y;
         lineOrderToXY(k, width, height, axis, x, y);
 
-        uchar4 c;
-        surf2Dread(&c, inSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeZero);
+        const PX w = pixio::readPixel<PX>(inSurf, x, y);
 
-        // survive when criterion byte > keptThreshInt (host-mapped from threshold)
-        float crit = channelValue(toRGBA(c, bgra), criterion);
+        // Survive when the criterion clears the threshold. An 8-bit frame keeps the original
+        // integer comparison exactly; a deeper format compares at full precision instead of
+        // quantising down to 256 steps and losing the distinctions it paid for.
+        float crit = channelValue(pixio::decode<PREC, SEM, PX>(w), criterion);
         int critByte = (int)(fminf(fmaxf(crit, 0.0f), 1.0f) * 255.0f + 0.5f);
+        bool clearsThreshold;
+        if constexpr (PREC == pixio::Prec::U8)
+            clearsThreshold = (critByte > keptThreshInt);
+        else
+            clearsThreshold = (crit > ((float)keptThreshInt + 0.5f) * (1.0f / 255.0f));
         int pos = k - (k / L) * L;
 
         uint8_t r;
@@ -275,8 +263,7 @@ __global__ void ingestKernel(
             r = (region == nullptr) ? (uint8_t)(R_DEPTH | R_MASK) : region[k];
         }
         // A pixel may START the effect only where both gates are open.
-        const bool survive = ((r & R_DEPTH) != 0) && ((r & R_MASK) != 0)
-                             && (critByte > keptThreshInt);
+        const bool survive = ((r & R_DEPTH) != 0) && ((r & R_MASK) != 0) && clearsThreshold;
 
         // Segment heads stop a fill crossing. Depth edges ALWAYS get one, so an effect can
         // never run out of the depth slice; mask edges get one only when Confine asks.
@@ -301,7 +288,7 @@ __global__ void ingestKernel(
 }
 
 // 3. write: carried survivor color, else transparent; optional fade to black over the section
-template <typename E>
+template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void writeKernel(
     const E* __restrict__ scanFwd, const E* __restrict__ scanBack,
     Order order, bool haveSecondary, bool fade, float fadeAmount, float stretchLength,
@@ -332,17 +319,18 @@ __global__ void writeKernel(
 
         if (!depthOpen || (confine && !maskOpen))
         {
-            uchar4 c;
-            surf2Dread(&c, inSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeZero);
-            surf2Dwrite(c, outSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeZero);
+            // Straight pass-through: move the bits, never interpret them.
+            pixio::writePixel<PX>(outSurf, x, y, pixio::readPixel<PX>(inSurf, x, y));
             continue;
         }
-        const uint32_t untouched = maskOpen ? 0u : inputColor(inSurf, x, y);
+        // Outside the mask in bleed mode the original stands; inside, an uncovered pixel is
+        // transparent, which is all-bits-zero in every format (0.0f included).
+        const PX untouched = maskOpen ? pixio::zeroWord<PX>() : pixio::readPixel<PX>(inSurf, x, y);
 
         // primary = fill source; secondary = opposite boundary (sizes stretch/fade)
         const E prim = asc ? scanFwd[k] : scanBack[k];
 
-        uint32_t out;
+        PX out;
         if (!(prim & Elem<E>::VAL))
         {
             out = untouched;  // no survivor -> transparent, or the original when out of region
@@ -353,7 +341,7 @@ __global__ void writeKernel(
             int pos         = k - line * L;
             int survivorPos = (int)(prim & Elem<E>::POS);
             // fetch the survivor's colour from the input instead of carrying it in the scan
-            uint32_t color  = survivorColor(inSurf, line, survivorPos, axis);
+            PX color = survivorColor<PX>(inSurf, line, survivorPos, axis);
             int d           = asc ? (pos - survivorPos) : (survivorPos - pos);  // >= 0
 
             if (d == 0 || !haveSecondary)
@@ -389,37 +377,35 @@ __global__ void writeKernel(
                         bright = 1.0f - fadeAmount * t;
                         if (bright < 0.0f) bright = 0.0f;
                     }
-                    uint32_t r = (uint32_t)((color & 255)        * bright + 0.5f);
-                    uint32_t g = (uint32_t)(((color >> 8) & 255) * bright + 0.5f);
-                    uint32_t bl= (uint32_t)(((color >> 16) & 255)* bright + 0.5f);
-                    uint32_t a = (color >> 24) & 255;      // keep survivor alpha
-                    out = r | (g << 8) | (bl << 16) | (a << 24);
+                    // Scale the colour, keep the survivor's alpha. For fixed point this is
+                    // the stored integer times bright, exactly as the 8-bit path always did.
+                    out = pixio::scaleColour<PREC, SEM, PX>(color, bright);
                 }
             }
         }
-        surf2Dwrite(out, outSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeZero);
+        pixio::writePixel<PX>(outSurf, x, y, out);
     }
 }
 
 // no input: clear to transparent black
+template <typename PX>
 __global__ void clearKernel(cudaSurfaceObject_t outSurf, int width, int height)
 {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= width || y >= height) return;
-    surf2Dwrite((uint32_t)0u, outSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeZero);
+    pixio::writePixel<PX>(outSurf, x, y, pixio::zeroWord<PX>());
 }
 
 // bypass: copy input to output
+template <typename PX>
 __global__ void passthroughKernel(
     cudaSurfaceObject_t inSurf, cudaSurfaceObject_t outSurf, int width, int height)
 {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= width || y >= height) return;
-    uchar4 c;
-    surf2Dread(&c, inSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeClamp);
-    surf2Dwrite(c, outSurf, x * (int)sizeof(uchar4), y, cudaBoundaryModeZero);
+    pixio::writePixel<PX>(outSurf, x, y, pixio::readPixel<PX>(inSurf, x, y));
 }
 
 // A resolution is stretchable when the pixel count fits CUB's int item count. The scan
@@ -525,7 +511,7 @@ cudaError_t PixelStretcher::ensureCapacity(int width, int height, Axis axis,
 
 // Ingest, the scans and the write, for one scan-element width. Instantiated for uint16_t and
 // uint32_t; process() dispatches on the width ensureCapacity() settled on.
-template <typename E>
+template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
 static cudaError_t runStages(
     cudaSurfaceObject_t inSurf, cudaSurfaceObject_t outSurf, const Params& p,
     cudaStream_t stream, const char** outError, int grid, int BS, int N, int W, int H,
@@ -538,8 +524,9 @@ static cudaError_t runStages(
     // stretch (fade, or a stretch length below 1). Everything else keeps the plain path.
     E* spanPtr = (needRegionPass && needSecondary) ? spanBuf : nullptr;
 
-    ingestKernel<E><<<grid, BS, 0, stream>>>(
-        inSurf, W, H, p.axis, p.bgra, p.criterion, keptThreshInt, runFwd, runBack,
+    ingestKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
+        inSurf, W, H, p.axis,
+        p.criterion, keptThreshInt, runFwd, runBack,
         regionPtr, p.confine, inlineRegion,
         p.depthTex, p.depthCompare, p.depthChannel,
         p.depthValue, p.depthTol, p.depthMin, p.depthMax,
@@ -585,9 +572,10 @@ static cudaError_t runStages(
     // when no aux input is wired, which keeps the plain path untouched.
     const uint8_t* writeRegion = regionActive ? regionAll : nullptr;
 
-    writeKernel<E><<<grid, BS, 0, stream>>>(
+    writeKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
         scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount, p.stretchLength,
-        W, H, p.axis, inSurf, writeRegion, p.confine, spanPtr, outSurf);
+        W, H, p.axis,
+        inSurf, writeRegion, p.confine, spanPtr, outSurf);
     PS_CUDA_CHECK_LAUNCH(outError);
 
     return cudaSuccess;
@@ -602,21 +590,39 @@ cudaError_t PixelStretcher::process(
     const int W = p.width, H = p.height;
     const int N = W * H;
 
-    if (!inSurf)
+    const int px = p.fmt.bytes;   // surface element size
+    if (px != 1 && px != 2 && px != 4 && px != 8 && px != 16)
     {
-        dim3 b(16, 16, 1);
-        dim3 g(divUp(W, b.x), divUp(H, b.y), 1);
-        clearKernel<<<g, b, 0, stream>>>(outSurf, W, H);
-        PS_CUDA_CHECK_LAUNCH(outError);
-        return cudaSuccess;
+        if (outError) *outError = "Unsupported pixel format on the input.";
+        return cudaErrorInvalidValue;
     }
 
-    // bypass
-    if (p.bypass)
+    // No input clears to transparent black; bypass passes the input through untouched, like a
+    // native TOP's Bypass flag. Both only move (or zero) raw bits, so they are format-agnostic
+    // beyond the element size.
+    if (!inSurf || p.bypass)
     {
         dim3 b(16, 16, 1);
         dim3 g(divUp(W, b.x), divUp(H, b.y), 1);
-        passthroughKernel<<<g, b, 0, stream>>>(inSurf, outSurf, W, H);
+        const bool clear = !inSurf;
+        switch (px)
+        {
+            case 1:  if (clear) clearKernel<uint8_t> <<<g, b, 0, stream>>>(outSurf, W, H);
+                     else passthroughKernel<uint8_t> <<<g, b, 0, stream>>>(inSurf, outSurf, W, H);
+                     break;
+            case 2:  if (clear) clearKernel<uint16_t><<<g, b, 0, stream>>>(outSurf, W, H);
+                     else passthroughKernel<uint16_t><<<g, b, 0, stream>>>(inSurf, outSurf, W, H);
+                     break;
+            case 4:  if (clear) clearKernel<uint32_t><<<g, b, 0, stream>>>(outSurf, W, H);
+                     else passthroughKernel<uint32_t><<<g, b, 0, stream>>>(inSurf, outSurf, W, H);
+                     break;
+            case 8:  if (clear) clearKernel<uint64_t><<<g, b, 0, stream>>>(outSurf, W, H);
+                     else passthroughKernel<uint64_t><<<g, b, 0, stream>>>(inSurf, outSurf, W, H);
+                     break;
+            default: if (clear) clearKernel<pixio::Word16B><<<g, b, 0, stream>>>(outSurf, W, H);
+                     else passthroughKernel<pixio::Word16B><<<g, b, 0, stream>>>(inSurf, outSurf, W, H);
+                     break;
+        }
         PS_CUDA_CHECK_LAUNCH(outError);
         return cudaSuccess;
     }
@@ -663,22 +669,34 @@ cudaError_t PixelStretcher::process(
         regionOut = myRegion;   // one byte stored per pixel; still no extra pass
     }
 
-    // Everything from here on touches the scan element, so it lives in a template and is
-    // instantiated once per width. runStages() below picks which one this frame uses.
-    if (myElemBytes == 2)
-        return runStages<uint16_t>(
-            inSurf, outSurf, p, stream, outError, grid, BS, N, W, H,
-            keptThreshInt, runFwd, runBack, needSecondary, asc,
-            regionPtr, regionOut, regionActive, needRegionPass,
-            inlineRegion, (uint16_t*)myScan, (uint16_t*)myScanBack, (uint16_t*)mySpan,
+    // Everything from here on touches the scan element and the pixel format, so it lives in a
+    // template and every shift, mask and channel count inside the kernels is a compile-time
+    // constant. One instantiation per (element width, precision, semantic): a 2-byte element
+    // covers up to 16384 lines, and the format picks the rest.
+    #define PS_RUN(E, PREC, SEM, WORD)                                                  \
+        return runStages<E, PREC, SEM, WORD>(                                           \
+            inSurf, outSurf, p, stream, outError, grid, BS, N, W, H,                     \
+            keptThreshInt, runFwd, runBack, needSecondary, asc,                          \
+            regionPtr, regionOut, regionActive, needRegionPass,                          \
+            inlineRegion, (E*)myScan, (E*)myScanBack, (E*)mySpan,                        \
             myRegion, myCubTemp, myCubTempBytes);
 
-    return runStages<uint32_t>(
-        inSurf, outSurf, p, stream, outError, grid, BS, N, W, H,
-        keptThreshInt, runFwd, runBack, needSecondary, asc,
-        regionPtr, regionOut, regionActive, needRegionPass,
-        inlineRegion, (uint32_t*)myScan, (uint32_t*)myScanBack, (uint32_t*)mySpan,
-        myRegion, myCubTemp, myCubTempBytes);
+    if (myElemBytes == 2)
+    {
+        #define PS_RUN16(PREC, SEM, WORD) PS_RUN(uint16_t, PREC, SEM, WORD)
+        PIXIO_DISPATCH_FORMAT(p.fmt, PS_RUN16)
+        #undef PS_RUN16
+    }
+    else
+    {
+        #define PS_RUN32(PREC, SEM, WORD) PS_RUN(uint32_t, PREC, SEM, WORD)
+        PIXIO_DISPATCH_FORMAT(p.fmt, PS_RUN32)
+        #undef PS_RUN32
+    }
+    #undef PS_RUN
+
+    if (outError) *outError = "Unsupported pixel format on the input.";
+    return cudaErrorInvalidValue;
 }
 
 } // namespace pixelstretch

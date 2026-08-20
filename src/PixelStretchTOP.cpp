@@ -9,7 +9,7 @@
 #include <cmath>
 
 // keep in sync with customOPInfo.major/minorVersion below
-static const char* kVersion = "3.0.0";
+static const char* kVersion = "3.1.0";
 
 extern "C"
 {
@@ -35,7 +35,7 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
     info->customOPInfo.maxInputs = 1;
 
     info->customOPInfo.majorVersion = 3;
-    info->customOPInfo.minorVersion = 0;
+    info->customOPInfo.minorVersion = 1;
 }
 
 DLLEXPORT TOP_CPlusPlusBase*
@@ -69,11 +69,9 @@ setupCudaSurface(cudaSurfaceObject_t* surface, cudaArray_t array)
     cudaCreateSurfaceObject(surface, &desc);
 }
 
-static bool
-isSupported8BitRGBA(OP_PixelFormat f)
-{
-    return f == OP_PixelFormat::BGRA8Fixed || f == OP_PixelFormat::RGBA8Fixed;
-}
+// The frame's format decides how the criterion channel decodes, how many bytes each pixel move
+// costs, and how the fade scales colour. PixelIO describes every format TouchDesigner can hand
+// over except the two packed ones.
 
 PixelStretchTOP::PixelStretchTOP(const OP_NodeInfo* info, TOP_Context* context) :
     myNodeInfo(info), myContext(context), myStream(0),
@@ -137,9 +135,10 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         myError = "Only 2D textures are supported (no 3D / cube / 2D-array).";
         return;
     }
-    if (!isSupported8BitRGBA(inDesc.pixelFormat))
+    pixio::Format inFmt;
+    if (!pixio::describe(inDesc.pixelFormat, inFmt))
     {
-        myError = "Input must be 8-bit RGBA/BGRA (BGRA8Fixed or RGBA8Fixed).";
+        myError = pixio::unsupportedReason(inDesc.pixelFormat);
         return;
     }
     // The bound is on the axis being stretched, not on both dimensions, so read the axis here.
@@ -178,7 +177,7 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     pixelstretch::Params p;
     p.width     = (int)inDesc.width;
     p.height    = (int)inDesc.height;
-    p.bgra      = (inDesc.pixelFormat == OP_PixelFormat::BGRA8Fixed);
+    p.fmt       = inFmt;
     p.axis      = axisPar;
     p.order     = (pixelstretch::Order)  std::clamp(inputs->getParInt("Order"), 0, 1);
     p.criterion = (pixelstretch::Channel)std::clamp(inputs->getParInt("Threshcrit"), 0, 7);

@@ -15,6 +15,18 @@ are sized to that span; off, it escapes and keeps filling, and wherever it does 
 original pixel stands. Depth values are not clamped to 0–1, so a 32-bit float depth map in
 metres or disparity works as-is.
 
+**Pixel formats.** Every format TouchDesigner can hand over is accepted: 8-bit and 16-bit fixed,
+16-bit float and 32-bit float, in Mono, Mono+Alpha, Alpha, RG, RGBA and BGRA. The output keeps the
+input's format. Float inputs are treated as float -- values below 0 and above 1 order correctly
+instead of being flattened by a clamp -- and the work is sized to the format, so a 1-byte Mono8
+frame moves a quarter of the bytes an RGBA8 frame does. The kernels are compiled per format, so
+nothing about it is decided at runtime.
+
+The two packed formats, RGB10A2Fixed and RGB11Float, are refused with a message: their channels sit
+at bit offsets no CUDA channel descriptor can address, so reading them through a surface would
+scramble the colour rather than convert it.
+
+
 ## Demo
 
 https://github.com/user-attachments/assets/86fc6a35-1e2b-4fd0-95af-2d21d4f01ae9

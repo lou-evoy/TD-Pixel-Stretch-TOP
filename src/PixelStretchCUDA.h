@@ -8,6 +8,7 @@
 
 #include "cuda_runtime.h"
 #include "AuxInput.h"
+#include "PixelIO.h"
 #include <cstdint>
 
 namespace pixelstretch {
@@ -92,8 +93,11 @@ struct Params
     auxtex::AuxTex depthTex;   // surf == 0 => not connected
     auxtex::AuxTex maskTex;
 
-    // BGRA8 (TD default) vs RGBA8; only affects R/G/B mapping for criterion
-    bool     bgra      = true;
+    // The input's pixel format. It decides how the criterion channel decodes, how many bytes
+    // each pixel move costs, and how the fade scales colour -- fixed point scales the stored
+    // integer, float scales the value. Set from OP_TextureDesc::pixelFormat by the caller; the
+    // output uses the same format.
+    pixio::Format fmt;
 
     // pass-through; API doesn't expose native Bypass to plugin
     bool     bypass    = false;
