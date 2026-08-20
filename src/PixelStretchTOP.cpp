@@ -9,7 +9,7 @@
 #include <cmath>
 
 // keep in sync with customOPInfo.major/minorVersion below
-static const char* kVersion = "3.1.0";
+static const char* kVersion = "3.1.1";
 
 extern "C"
 {
@@ -89,12 +89,21 @@ PixelStretchTOP::~PixelStretchTOP()
 }
 
 void
-PixelStretchTOP::getGeneralInfo(TOP_GeneralInfo* ginfo, const OP_Inputs* inputs, void*)
+PixelStretchTOP::getGeneralInfo(TOP_GeneralInfo* ginfo, const OP_Inputs*, void*)
 {
     ginfo->cookEveryFrame = false;
     ginfo->cookEveryFrameIfAsked = false;
-    // Version read-only (runs even with no input, when execute early-returns)
-    if (inputs) inputs->enablePar("Version", false);
+    // Do NOT call enablePar() (or anything else that mutates parameter state) from here.
+    //
+    // getGeneralInfo() runs while TouchDesigner is deciding what to cook. Undoing a full
+    // "Reset Parameters" rewrites the whole parameter set at that moment, and an enablePar()
+    // call landing in the middle of it deadlocks the application -- a hard freeze that has to
+    // be killed from Task Manager. Traced to the exact call: over 344 rounds the log shows
+    // "BEFORE enablePar" 344 times and "AFTER enablePar" 343, and the 344th never returns.
+    // A single parameter change undoes fine; only the full reset does it.
+    //
+    // Nothing is lost by leaving it out: execute() disables Version before any of its early
+    // returns, so the read-only state is applied on every cook including the no-input one.
 }
 
 void
@@ -163,8 +172,20 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     acquireInfo.stream = myStream;
     const OP_CUDAArrayInfo* inputArrayInfo = topInput->getCUDAArray(acquireInfo, nullptr);
 
-    // Depth and mask: referenced TOPs, acquired zero-copy exactly like the image.
-    myDepthSrc.requestPar(inputs, "Depthtop", myStream);
+    // Read the comparison first: it decides whether the depth map is wanted at all.
+    const pixelstretch::DepthCompare depthCmp =
+        (pixelstretch::DepthCompare)std::clamp(inputs->getParInt("Depthcompare"), 0, 4);
+    const bool depthWanted = (depthCmp != pixelstretch::DepthCompare::Off);
+
+    // Referenced TOPs, acquired zero-copy exactly like the image -- but only the ones this
+    // frame will actually sample. Asking TouchDesigner for a referenced TOP makes it resolve
+    // the path and hand over its texture, so doing it for a depth map the comparison is going
+    // to ignore is pure cost, and Depth Compare is Off by default. getParString() just reads
+    // the path text, which resolves nothing.
+    const char* depthPath = inputs->getParString("Depthtop");
+    const bool  depthRefd = (depthPath != nullptr && depthPath[0] != '\0');
+    if (depthWanted) myDepthSrc.requestPar(inputs, "Depthtop", myStream);
+    else             myDepthSrc.forget();
     myMaskSrc.requestPar(inputs, "Masktop", myStream);
 
     const OP_CUDAArrayInfo* outputArrayInfo = output->createCUDAArray(info, nullptr);
@@ -187,7 +208,7 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     p.fadeAmount = (float)std::clamp(inputs->getParDouble("Fadeamount"), 0.0, 1.0);
     p.bypass     = inputs->getParInt("Bypass") != 0;
 
-    p.depthCompare = (pixelstretch::DepthCompare)std::clamp(inputs->getParInt("Depthcompare"), 0, 4);
+    p.depthCompare = depthCmp;
     p.depthChannel = (pixelstretch::Channel)     std::clamp(inputs->getParInt("Depthchannel"), 0, 7);
     // Depth values are deliberately NOT clamped to 0..1. A 32-bit float depth input can carry
     // metres, disparity, or any other unbounded scale, and clamping here would collapse every
@@ -214,8 +235,9 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     }
 
     // A referenced depth TOP that the comparison will ignore is almost certainly a mistake.
-    if (p.depthCompare == pixelstretch::DepthCompare::Off &&
-        myDepthSrc.path() != auxsrc::AuxPath::None)
+    // This reads the parameter text rather than the acquired source, because when the
+    // comparison is Off the source is deliberately never acquired.
+    if (!depthWanted && depthRefd)
         myWarning = "A Depth TOP is referenced but Depth Compare is Off, so it is ignored.";
 
     // ---- CUDA: cudaArray pointers become valid here -----------------------------------

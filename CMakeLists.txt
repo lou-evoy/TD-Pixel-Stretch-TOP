@@ -76,6 +76,26 @@ if(PS_ALLOW_UNSUPPORTED_COMPILER)
         $<$<COMPILE_LANGUAGE:CUDA>:-allow-unsupported-compiler>)
 endif()
 
+# ---- Diagnostic tracing ----------------------------------------------------
+# A separate build that writes every callback to two files on the Desktop:
+#   PixelStretch_events.log  append: plugin load, construction, setupParameters (with the
+#                          result of each append), the info callbacks, destruction
+#   PixelStretch_cook.log    truncated per cook: the numbered steps of the current cook, so
+#                          if the app freezes the last line is where it stopped
+# Both carry a sequence number, a timestamp and the thread id.
+#
+#   cmake -S . -B build-trace -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release ^
+#         -DPS_TRACE=ON -DPS_VERIFY_PARAMETERS=OFF
+#   cmake --build build-trace --target install_to_td
+#
+# This is a debugging aid, never a shipping build: the per-line open/flush/close is
+# deliberately slow so nothing is lost when the process is killed mid-freeze.
+option(PS_TRACE "Trace every callback to files on the Desktop (diagnostic only)" OFF)
+if(PS_TRACE)
+    target_compile_definitions(PixelStretchTOP PRIVATE PS_TRACE PS_TRACE_NAME="PixelStretch")
+    message(WARNING "PS_TRACE is ON: this build is instrumented and slow. Do not ship it.")
+endif()
+
 # ---- Parameter test --------------------------------------------------------
 # Pixel Sort v3.0.0 once shipped with every append*() call inside an assert(). Release
 # defines NDEBUG, assert() expands to nothing, so the appends never ran and the node
