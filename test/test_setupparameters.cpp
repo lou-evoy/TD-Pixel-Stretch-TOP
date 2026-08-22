@@ -38,8 +38,6 @@ struct Appended
     int size = 1;
 };
 
-// Records what setupParameters() asks for. Every append returns Success, so the code under test
-// takes its normal path.
 class RecordingManager : public OP_ParameterManager
 {
 public:
@@ -83,7 +81,6 @@ public:
         return OP_ParAppendResult::Success;
     }
 
-    // Everything this plugin does not use.
     OP_ParAppendResult appendXY(const OP_NumericParameter& np) override        { return num("xy", np); }
     OP_ParAppendResult appendXYZ(const OP_NumericParameter& np) override       { return num("xyz", np); }
     OP_ParAppendResult appendXYZW(const OP_NumericParameter& np) override      { return num("xyzw", np); }
@@ -123,9 +120,6 @@ void check(bool ok, const char* what)
     if (!ok) ++failures;
 }
 
-// name, kind, page -- in the exact order setupParameters must append them. The Depth and Mask
-// pages lead with their referenced TOP: that ordering is a deliberate UI decision and a
-// reordering should fail this test, not surprise the user.
 struct Expect { const char* name; const char* kind; const char* page; };
 
 const Expect kExpected[] = {
@@ -150,17 +144,16 @@ const Expect kExpected[] = {
 };
 const int kNumExpected = (int)(sizeof(kExpected) / sizeof(kExpected[0]));
 
-} // namespace
+}
 
 int main()
 {
     printf("setupParameters() in a Release (NDEBUG) build\n\n");
 
-    PixelStretchTOP  top(nullptr, nullptr);   // ctor only stores the pointers and makes a stream
+    PixelStretchTOP  top(nullptr, nullptr);
     RecordingManager mgr;
     top.setupParameters(&mgr, nullptr);
 
-    // The bug: zero parameters appended, silently.
     check(!mgr.pars.empty(), "setupParameters appended at least one parameter");
     if (mgr.pars.empty())
     {
@@ -201,7 +194,6 @@ int main()
     check(kindsOk, "every parameter has the right type");
     check(pagesOk, "every parameter is on the right page");
 
-    // Depth and Mask must LEAD with their referenced TOP -- that is the whole point of v3.0.0.
     bool depthFirst = false, maskFirst = false;
     for (const auto& p : mgr.pars)
     {
@@ -212,7 +204,6 @@ int main()
     check(depthFirst, "Depth page leads with the Depth TOP reference");
     check(maskFirst,  "Mask page leads with the Mask TOP reference");
 
-    // A menu whose count argument overruns its array hands TouchDesigner garbage; make the
     // entries themselves the assertion.
     bool menusOk = true;
     for (const auto& p : mgr.pars)
@@ -247,7 +238,6 @@ int main()
     }
     check(sizesOk, "every menu has the expected number of entries");
 
-    // Depthrange is the one multi-value parameter.
     bool rangeOk = false;
     for (const auto& p : mgr.pars)
         if (p.name == "Depthrange") rangeOk = (p.size == 2);

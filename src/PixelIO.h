@@ -1,26 +1,3 @@
-/* Pixel format handling for the MAIN image input.
- *
- * TouchDesigner hands a TOP's texture over as a cudaArray whose element layout is whatever the
- * upstream TOP produced: 1, 2 or 4 channels, 8/16-bit fixed, 16-bit float or 32-bit float.
- * Surfaces do NO format conversion -- unlike textures, a surface read returns raw bits and the
- * type you read with must match the array's element SIZE exactly. So everything here is
- * organised around the pixel's byte width:
- *
- *     1 B   Mono8, A8
- *     2 B   MonoA8, RG8, Mono16(Fixed|Float), A16(Fixed|Float)
- *     4 B   RGBA8, BGRA8, MonoA16(Fixed|Float), RG16(Fixed|Float), Mono32Float, A32Float
- *     8 B   RGBA16Fixed, RGBA16Float, RG32Float, MonoA32Float
- *    16 B   RGBA32Float
- *
- * A kernel templated on the matching word type reads and writes the pixel without ever
- * interpreting it, which is all a permutation needs. Interpretation is separate: decode() turns
- * a word into RGBA, and sortKeyOf() produces an ORDER-PRESERVING INTEGER for the sort key.
- *
- * Two formats are refused: RGB10A2Fixed and RGB11Float. Both pack channels at bit offsets that
- * do not correspond to any CUDA channel description, so a surface read cannot address them
- * correctly. The aux (depth/mask) path has always refused them for the same reason; refusing
- * them here keeps the failure a clear message instead of scrambled colour.
- */
 #ifndef PIXEL_IO_H
 #define PIXEL_IO_H
 
@@ -32,8 +9,6 @@
 #include <cstdint>
 #include <cstring>
 
-// The plain helpers below are needed by BOTH sides: the glue (compiled by cl.exe, which has
-// never heard of __device__) sizes buffers with them, and the kernels build the key with them.
 #ifdef __CUDACC__
 #define PIXIO_HD __host__ __device__
 #else
@@ -42,26 +17,21 @@
 
 namespace pixio {
 
-// Channel precision, which decides both how a channel decodes and how wide an EXACT sort key
-// for that channel has to be.
 enum class Prec : uint8_t { U8 = 0, U16 = 1, F16 = 2, F32 = 3 };
 
-// Which channels the format actually carries, and what the missing ones should read as.
 enum class Sem : uint8_t { RGBA = 0, BGRA = 1, RG = 2, Mono = 3, MonoAlpha = 4, Alpha = 5 };
 
 struct Format
 {
     Prec    prec  = Prec::U8;
     Sem     sem   = Sem::BGRA;
-    int32_t nch   = 4;   // channels stored per pixel
-    int32_t bytes = 4;   // bytes per pixel == the surface element size
+    int32_t nch   = 4;
+    int32_t bytes = 4;
 };
 
-// Bytes per channel for a precision.
 PIXIO_HD constexpr int32_t
 chanBytes(Prec p) { return (p == Prec::U8) ? 1 : (p == Prec::F32) ? 4 : 2; }
 
-// Describe a TD pixel format. False means this node cannot handle it.
 inline bool
 describe(TD::OP_PixelFormat pf, Format& f)
 {
@@ -94,7 +64,7 @@ describe(TD::OP_PixelFormat pf, Format& f)
         case PF::MonoA16Float: f = { Prec::F16, Sem::MonoAlpha, 2, 4  }; return true;
         case PF::MonoA32Float: f = { Prec::F32, Sem::MonoAlpha, 2, 8  }; return true;
 
-        default: return false;   // RGB10A2Fixed, RGB11Float, Invalid
+        default: return false;
     }
 }
 
@@ -109,11 +79,7 @@ unsupportedReason(TD::OP_PixelFormat pf)
     return "Unsupported pixel format on the input.";
 }
 
-// ---------------------------------------------------------------------------------------
-// Raw pixel words. One instantiation per surface element size; the sort moves these without
-// looking inside them.
-// ---------------------------------------------------------------------------------------
-struct Word16B { uint32_t x, y, z, w; };   // RGBA32Float
+struct Word16B { uint32_t x, y, z, w; };
 
 template <int BYTES> struct WordFor;
 template <> struct WordFor<1>  { using type = uint8_t;  };
@@ -122,8 +88,6 @@ template <> struct WordFor<4>  { using type = uint32_t; };
 template <> struct WordFor<8>  { using type = uint64_t; };
 template <> struct WordFor<16> { using type = Word16B;  };
 
-// Everything from here down touches surfaces and device intrinsics. The host compiler builds
-// the TD glue against this header for describe()/Format alone, and knows none of it.
 #ifdef __CUDACC__
 
 template <typename W> __device__ __forceinline__ W
@@ -140,7 +104,6 @@ writePixel(cudaSurfaceObject_t s, int x, int y, W w)
     surf2Dwrite(w, s, x * (int)sizeof(W), y, cudaBoundaryModeZero);
 }
 
-// surf2Dread/write have no 16-byte overload; go through the four words.
 template <> __device__ __forceinline__ Word16B
 readPixel<Word16B>(cudaSurfaceObject_t s, int x, int y)
 {
@@ -159,16 +122,10 @@ writePixel<Word16B>(cudaSurfaceObject_t s, int x, int y, Word16B w)
 template <typename W> __device__ __forceinline__ W zeroWord() { return (W)0; }
 template <> __device__ __forceinline__ Word16B zeroWord<Word16B>() { return Word16B{0, 0, 0, 0}; }
 
-// ---------------------------------------------------------------------------------------
-// Channel extraction. rawChan() returns a channel's stored bits; chanF() its value.
-// ---------------------------------------------------------------------------------------
-// Precision and semantic are TEMPLATE parameters, not arguments. A frame has one format, so
-// carrying it in a register only stops the compiler folding the shifts and masks -- and that
-// costs real time: measured ~7% slower on the stretcher at 4K than folding it.
 template <Prec P, typename W> __device__ __forceinline__ uint32_t
 rawChan(W w, int i)
 {
-    // Channels sit little-endian within the word, so channel i starts at bit i*chanBits.
+
     constexpr int bits = chanBytes(P) * 8;
     constexpr unsigned long long mask =
         (bits >= 32) ? 0xffffffffull : ((1ull << bits) - 1ull);
@@ -190,7 +147,6 @@ rawToFloat(uint32_t raw)
     else return __uint_as_float(raw);
 }
 
-// One stored channel, whatever the word width; the 16-byte word needs its own accessor.
 template <Prec P, typename W> __device__ __forceinline__ uint32_t
 chanRaw(W w, int i)
 {
@@ -198,8 +154,6 @@ chanRaw(W w, int i)
     else                           return rawChan<P, W>(w, i);
 }
 
-// Decode to RGBA, filling absent channels the way TouchDesigner presents them: a mono format
-// reads as grey with alpha 1, an alpha-only format as black with that alpha, RG as R,G,0,1.
 template <Prec P, Sem S, typename W> __device__ __forceinline__ float4
 decode(W w)
 {
@@ -221,7 +175,7 @@ decode(W w)
         const float g = rawToFloat<P>(chanRaw<P, W>(w, 1));
         const float r = rawToFloat<P>(chanRaw<P, W>(w, 2));
         const float a = rawToFloat<P>(chanRaw<P, W>(w, 3));
-        return make_float4(r, g, c0, a);          // stored B,G,R,A
+        return make_float4(r, g, c0, a);
     }
     else
     {
@@ -232,14 +186,6 @@ decode(W w)
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Order-preserving integer keys.
-//
-// For fixed point the stored integer IS the order. For floating point, an IEEE bit pattern is
-// monotonic in value within a sign, so flipping the sign bit for positives and inverting
-// negatives gives an unsigned integer that sorts exactly as the float does -- and unlike
-// quantising to 16 bits, it keeps every distinct value distinct, including values above 1.
-// ---------------------------------------------------------------------------------------
 __device__ __forceinline__ uint32_t
 orderedF32(uint32_t u) { return (u & 0x80000000u) ? ~u : (u | 0x80000000u); }
 
@@ -247,11 +193,6 @@ __device__ __forceinline__ uint32_t
 orderedF16(uint32_t u) { return (u & 0x8000u) ? (uint32_t)((~u) & 0xffffu)
                                              : (uint32_t)(u | 0x8000u); }
 
-
-// ---------------------------------------------------------------------------------------
-// Writing channels back. Only the stretcher needs this: its fade scales the colour while
-// leaving alpha alone, so the pixel has to be taken apart and reassembled.
-// ---------------------------------------------------------------------------------------
 template <Prec P, typename W> __device__ __forceinline__ void
 setRawChan(W& w, int i, uint32_t raw)
 {
@@ -278,10 +219,7 @@ floatToRaw(float v)
 {
     switch (P)
     {
-        // The fixed-point forms are deliberately "value * scale + 0.5" with no clamp, matching
-        // what the 8-bit stretcher always did: the caller only ever scales DOWN, so the result
-        // cannot leave the range, and reproducing the arithmetic exactly keeps 8-bit output
-        // bit-identical.
+
         case Prec::U8:  return (uint32_t)(v * 255.0f + 0.5f);
         case Prec::U16: return (uint32_t)(v * 65535.0f + 0.5f);
         case Prec::F16: { __half h = __float2half(v); unsigned short u;
@@ -290,8 +228,6 @@ floatToRaw(float v)
     }
 }
 
-// How many leading channels carry colour. Alpha is never scaled -- fading to black must not
-// also fade to transparent, or the effect eats the alpha channel.
 PIXIO_HD constexpr int32_t
 colourChans(Sem sem)
 {
@@ -302,16 +238,10 @@ colourChans(Sem sem)
         case Sem::RG:        return 2;
         case Sem::Mono:
         case Sem::MonoAlpha: return 1;
-        default:             return 0;   // Alpha-only: nothing to scale
+        default:             return 0;
     }
 }
 
-// Multiply the colour channels by 'bright', in the format's own domain.
-//
-// For fixed point this works on the STORED INTEGER (raw * bright + 0.5), which is exactly what
-// the 8-bit path has always computed, so an 8-bit frame comes out bit-identical. For float
-// formats it scales the value itself, which is the only thing that makes sense when the value
-// may exceed 1.
 template <Prec P, Sem S, typename W> __device__ __forceinline__ W
 scaleColour(W w, float bright)
 {
@@ -330,26 +260,13 @@ scaleColour(W w, float bright)
     return w;
 }
 
-#endif // __CUDACC__
+#endif
 
-// Bits an exact key needs for a single stored channel of this precision. Host and device both
-// use this one -- the host to size buffers, the device to build the field.
 PIXIO_HD constexpr int32_t
 exactChanBits(Prec p) { return (p == Prec::U8) ? 8 : (p == Prec::F32) ? 32 : 16; }
 
-} // namespace pixio
+}
 
-
-// ---------------------------------------------------------------------------------------
-// Format dispatch.
-//
-// Turns a runtime pixio::Format into the one (precision, semantic, word) triple the kernels
-// should be instantiated for, so every shift, mask and channel count inside them is a compile
-// time constant. CALL(P, S, WORD) must RETURN -- there is no fallthrough.
-//
-// The word type is not free to choose: it must match the surface element size exactly, which
-// is channels * bytes-per-channel.
-// ---------------------------------------------------------------------------------------
 #define PIXIO_DISPATCH_FORMAT(F, CALL)                                                   \
     switch ((F).prec)                                                                     \
     {                                                                                     \
@@ -399,4 +316,4 @@ exactChanBits(Prec p) { return (p == Prec::U8) ? 8 : (p == Prec::F32) ? 32 : 16;
         break;                                                                            \
     }
 
-#endif // PIXEL_IO_H
+#endif

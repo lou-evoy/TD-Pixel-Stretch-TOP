@@ -1,20 +1,3 @@
-/* Every pixel format TouchDesigner can hand this node, end to end.
- *
- * The stretch is not a permutation, so the checks are different from the sorter's -- these are
- * the invariants that must hold in EVERY format, and each one fails loudly if a frame is read or
- * written at the wrong element size:
- *
- *   identity   threshold 1 (everything survives) with no stretch must return the frame
- *              bit-for-bit. This is the read/write round trip.
- *   bypass     must return the frame bit-for-bit.
- *   provenance with a real threshold, every output pixel is either transparent or a pixel that
- *              actually appears on that input line -- bit-for-bit. Reinterpret the format and
- *              the colours stop being input colours.
- *   fade 0     fading by zero must equal not fading at all, which pins the colour-scaling path
- *              (raw * 1.0 + 0.5 must return raw in fixed point, v * 1.0f must return v in float).
- *
- * The two packed formats must be REFUSED, not mangled.
- */
 #include "PixelStretchCUDA.h"
 #include "PixelIO.h"
 #include <cuda_runtime.h>
@@ -127,17 +110,14 @@ static bool runCase(const Case& c, int W, int H)
         return true;
     };
 
-    // identity: everything survives, nothing stretches
     Params id; id.threshold = 1.0f; id.stretchLength = 0.0f; id.fade = false;
     if (!run(id)) { sIn.free(); sOut.free(); return false; }
     const bool identity = (memcmp(in.data(), out.data(), bytes) == 0);
 
-    // bypass
     Params byp; byp.bypass = true;
     if (!run(byp)) { sIn.free(); sOut.free(); return false; }
     const bool bypassOk = (memcmp(in.data(), out.data(), bytes) == 0);
 
-    // provenance: every output pixel is transparent or an input pixel from the same line
     Params pr; pr.threshold = 0.5f; pr.stretchLength = 1.0f; pr.fade = false;
     if (!run(pr)) { sIn.free(); sOut.free(); return false; }
     bool provenance = true;
@@ -158,7 +138,6 @@ static bool runCase(const Case& c, int W, int H)
         }
     }
 
-    // fading by zero must equal not fading
     Params nf; nf.threshold = 0.5f; nf.stretchLength = 1.0f; nf.fade = false;
     if (!run(nf)) { sIn.free(); sOut.free(); return false; }
     std::vector<uint8_t> noFade = out;

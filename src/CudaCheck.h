@@ -1,6 +1,3 @@
-/* CUDA error-checking helpers.
- * async: errors surface at next sync; non-aborting (returns cudaError_t + message).
- */
 #ifndef PIXELSTRETCH_CUDA_CHECK_H
 #define PIXELSTRETCH_CUDA_CHECK_H
 
@@ -38,4 +35,4 @@ inline void ps_setError(const char** outErrPtr, const char* expr,
         *outErrPtr = buf;
 }
 
-#endif // PIXELSTRETCH_CUDA_CHECK_H
+#endif
