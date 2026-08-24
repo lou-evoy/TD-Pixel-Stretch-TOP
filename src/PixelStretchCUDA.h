@@ -63,6 +63,7 @@ struct Params
     float        maskThreshold = 0.5f;
 
     bool         confine      = true;
+    bool         bleed        = true;
 
     auxtex::AuxTex depthTex;
     auxtex::AuxTex maskTex;

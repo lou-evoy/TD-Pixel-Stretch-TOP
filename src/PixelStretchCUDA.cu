@@ -229,7 +229,7 @@ __global__ void writeKernel(
     const E* __restrict__ scanFwd, const E* __restrict__ scanBack,
     Order order, bool haveSecondary, bool fade, float fadeAmount, float stretchLength,
     int width, int height, Axis axis,
-    cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region, bool confine,
+    cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region, bool passOutside,
     const E* __restrict__ span, cudaSurfaceObject_t outSurf)
 {
     int N = width * height;
@@ -244,7 +244,7 @@ __global__ void writeKernel(
         const bool depthOpen = (r & R_DEPTH) != 0;
         const bool maskOpen  = (r & R_MASK)  != 0;
 
-        if (!depthOpen || (confine && !maskOpen))
+        if (!depthOpen || (passOutside && !maskOpen))
         {
 
             pixio::writePixel<PX>(outSurf, x, y, pixio::readPixel<PX>(inSurf, x, y));
@@ -468,7 +468,7 @@ static cudaError_t runStages(
     writeKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
         scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount, p.stretchLength,
         W, H, p.axis,
-        inSurf, writeRegion, p.confine, spanPtr, outSurf);
+        inSurf, writeRegion, p.confine || !p.bleed, spanPtr, outSurf);
     PS_CUDA_CHECK_LAUNCH(outError);
 
     return cudaSuccess;

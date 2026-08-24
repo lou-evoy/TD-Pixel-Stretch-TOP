@@ -191,6 +191,7 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     }
     p.maskThreshold = (float)std::clamp(inputs->getParDouble("Maskthreshold"), 0.0, 1.0);
     p.confine       = inputs->getParInt("Confine") != 0;
+    p.bleed         = inputs->getParInt("Bleed") != 0;
 
     if (!myContext->beginCUDAOperations(nullptr))
     {
@@ -450,6 +451,15 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
     {
         OP_NumericParameter np("Confine");
         np.label = "Confine To Region";
+        np.page  = maskPage;
+        np.defaultValues[0] = 1.0;
+        OP_ParAppendResult res = manager->appendToggle(np);
+        assert(res == OP_ParAppendResult::Success);
+    }
+
+    {
+        OP_NumericParameter np("Bleed");
+        np.label = "Bleed Outside Region";
         np.page  = maskPage;
         np.defaultValues[0] = 1.0;
         OP_ParAppendResult res = manager->appendToggle(np);

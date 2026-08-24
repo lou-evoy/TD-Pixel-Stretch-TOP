@@ -140,6 +140,7 @@ const Expect kExpected[] = {
     { "Masktop",        "TOP",    "Mask"  },
     { "Maskthreshold",  "float",  "Mask"  },
     { "Confine",        "toggle", "Mask"  },
+    { "Bleed",          "toggle", "Mask"  },
     { "Version",        "string", "Version" },
 };
 const int kNumExpected = (int)(sizeof(kExpected) / sizeof(kExpected[0]));
