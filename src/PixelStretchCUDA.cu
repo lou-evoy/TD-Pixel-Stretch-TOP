@@ -160,7 +160,7 @@ template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void ingestKernel(
     cudaSurfaceObject_t inSurf, int width, int height, Axis axis,
     Channel criterion, int keptThreshInt, bool wantFwd, bool wantBack,
-    const uint8_t* __restrict__ region, bool confine,
+    const uint8_t* __restrict__ region, bool breakAtEdges,
 
     bool inlineRegion,
     auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
@@ -209,7 +209,7 @@ __global__ void ingestKernel(
         bool backHead = (pos == (L - 1));
         if (region != nullptr)
         {
-            const uint8_t bar = (uint8_t)(R_DEPTH | (confine ? R_MASK : 0u));
+            const uint8_t bar = (uint8_t)(R_DEPTH | (breakAtEdges ? R_MASK : 0u));
             if (pos > 0       && (((region[k - 1] ^ r) & bar) != 0u)) fwdHead  = true;
             if (pos < (L - 1) && (((region[k + 1] ^ r) & bar) != 0u)) backHead = true;
         }
@@ -428,7 +428,7 @@ static cudaError_t runStages(
     ingestKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
         inSurf, W, H, p.axis,
         p.criterion, keptThreshInt, runFwd, runBack,
-        regionPtr, p.confine, inlineRegion,
+        regionPtr, p.region == RegionMode::Confine, inlineRegion,
         p.depthTex, p.depthCompare, p.depthChannel,
         p.depthValue, p.depthTol, p.depthMin, p.depthMax,
         p.maskTex, p.maskThreshold,
@@ -468,7 +468,7 @@ static cudaError_t runStages(
     writeKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
         scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount, p.stretchLength,
         W, H, p.axis,
-        inSurf, writeRegion, p.confine || !p.bleed, spanPtr, outSurf);
+        inSurf, writeRegion, p.region != RegionMode::Bleed, spanPtr, outSurf);
     PS_CUDA_CHECK_LAUNCH(outError);
 
     return cudaSuccess;
@@ -533,7 +533,8 @@ cudaError_t PixelStretcher::process(
     const bool maskActive   = (p.maskTex.tex  != 0);
     const bool regionActive = depthActive || maskActive;
 
-    const bool needRegionPass = regionActive && (depthActive || p.confine);
+    const bool needRegionPass =
+        regionActive && (depthActive || p.region == RegionMode::Confine);
     const bool inlineRegion   = regionActive && !needRegionPass;
 
     const uint8_t* regionPtr = nullptr;

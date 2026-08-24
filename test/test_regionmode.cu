@@ -8,9 +8,10 @@
 
 using namespace pixelstretch;
 
-static const int W = 129, H = 65;
-static const int MASK_LO = 40, MASK_HI = 80;
+static const int W = 160, H = 65;
 static int failures = 0;
+
+static bool inMask(int x) { return (x >= 20 && x < 50) || (x >= 90 && x < 120); }
 
 static void check(bool ok, const char* what)
 {
@@ -36,11 +37,9 @@ int main()
 
     std::vector<float> mask((size_t)W * H);
     for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x)
-            mask[(size_t)y * W + x] = (x >= MASK_LO && x < MASK_HI) ? 1.0f : 0.0f;
+        for (int x = 0; x < W; ++x) mask[(size_t)y * W + x] = inMask(x) ? 1.0f : 0.0f;
     cudaChannelFormatDesc mcd = cudaCreateChannelDesc<float>();
-    cudaArray_t aMask;
-    cudaMallocArray(&aMask, &mcd, W, H);
+    cudaArray_t aMask; cudaMallocArray(&aMask, &mcd, W, H);
     cudaMemcpy2DToArray(aMask, 0, 0, mask.data(), W * 4, W * 4, H, cudaMemcpyHostToDevice);
     cudaResourceDesc mrd; memset(&mrd, 0, sizeof(mrd));
     mrd.resType = cudaResourceTypeArray; mrd.res.array.array = aMask;
@@ -54,15 +53,14 @@ int main()
     PixelStretcher ps;
     std::vector<uchar4> out((size_t)W * H);
 
-    auto run = [&](float threshold, bool haveMask, bool confine, bool bleed) {
+    auto run = [&](float threshold, bool haveMask, RegionMode mode) {
         Params p;
         p.width = W; p.height = H;
         p.fmt = { pixio::Prec::U8, pixio::Sem::RGBA, 4, 4 };
         p.criterion = Channel::Luminance;
         p.threshold = threshold;
         p.stretchLength = 1.0f;
-        p.confine = confine;
-        p.bleed = bleed;
+        p.region = mode;
         if (haveMask)
         {
             p.maskTex.tex = tMask; p.maskTex.width = W; p.maskTex.height = H;
@@ -78,45 +76,56 @@ int main()
 
     auto isInput = [&]() { return memcmp(out.data(), in.data(), out.size() * 4) == 0; };
 
-    printf("Bleed Outside Region, 8-bit RGBA, %dx%d, mask covers x in [%d,%d)\n\n",
-           W, H, MASK_LO, MASK_HI);
+    printf("Region Mode, 8-bit RGBA, %dx%d, mask = two stripes\n\n", W, H);
 
-    run(1.0f, true, true, true);
-    check(isInput(), "Threshold 1, Confine on: raw input");
+    run(1.0f, true, RegionMode::Confine);
+    check(isInput(), "Threshold 1, Confine: raw input");
+    run(1.0f, true, RegionMode::Link);
+    check(isInput(), "Threshold 1, Link: raw input");
+    run(1.0f, true, RegionMode::Bleed);
+    check(!isInput(), "Threshold 1, Bleed: still stretches into the gaps");
 
-    run(1.0f, true, false, true);
-    check(!isInput(), "Threshold 1, Confine off, Bleed on: still stretches (the old look)");
+    bool noMask = true;
+    for (RegionMode m : { RegionMode::Confine, RegionMode::Link, RegionMode::Bleed })
+    { run(1.0f, false, m); if (!isInput()) noMask = false; }
+    check(noMask, "Threshold 1, no mask: raw input in every mode");
 
-    run(1.0f, true, false, false);
-    check(isInput(), "Threshold 1, Confine off, Bleed off: raw input");
+    run(0.5f, true, RegionMode::Confine);
+    const std::vector<uchar4> confine = out;
+    run(0.5f, true, RegionMode::Link);
+    const std::vector<uchar4> link = out;
+    run(0.5f, true, RegionMode::Bleed);
+    const std::vector<uchar4> bleed = out;
 
-    run(1.0f, false, false, true);
-    bool noMask = isInput();
-    run(1.0f, false, false, false);
-    check(noMask && isInput(), "Threshold 1, no mask: raw input either way");
-
-    run(0.5f, true, false, true);
-    const std::vector<uchar4> bleedOn = out;
-    run(0.5f, true, false, false);
-
-    bool outsideKept = true, insideSame = true, insideMoved = false;
+    int outsideConfine = 0, outsideLink = 0, outsideBleed = 0;
+    int insideLinkVsBleed = 0, insideLinkVsConfine = 0;
     for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x)
         {
             const size_t i = (size_t)y * W + x;
-            const bool inMask = (x >= MASK_LO && x < MASK_HI);
-            if (inMask)
+            if (inMask(x))
             {
-                if (memcmp(&bleedOn[i], &out[i], 4) != 0) insideSame = false;
-                if (memcmp(&in[i], &out[i], 4) != 0) insideMoved = true;
+                if (memcmp(&link[i], &bleed[i], 4) != 0)   ++insideLinkVsBleed;
+                if (memcmp(&link[i], &confine[i], 4) != 0) ++insideLinkVsConfine;
             }
-            else if (memcmp(&in[i], &out[i], 4) != 0) outsideKept = false;
+            else
+            {
+                if (memcmp(&in[i], &confine[i], 4) != 0) ++outsideConfine;
+                if (memcmp(&in[i], &link[i], 4) != 0)    ++outsideLink;
+                if (memcmp(&in[i], &bleed[i], 4) != 0)   ++outsideBleed;
+            }
         }
-    check(outsideKept, "Threshold 0.5, Bleed off: every pixel outside the region is the input");
-    check(insideSame,  "Threshold 0.5, Bleed off: inside the region is bit-identical to Bleed on");
-    check(insideMoved, "Threshold 0.5, Bleed off: the effect still runs inside the region");
 
-    printf("\n%s (%d failure%s)\n", failures ? "BLEED IS BROKEN" : "BLEED SOUND",
+    check(outsideConfine == 0, "Threshold 0.5, Confine: outside the regions is the input");
+    check(outsideLink == 0,    "Threshold 0.5, Link: outside the regions is the input");
+    check(outsideBleed > 0,    "Threshold 0.5, Bleed: outside the regions is painted");
+    check(insideLinkVsBleed == 0,
+          "Threshold 0.5, Link and Bleed are bit-identical inside the regions");
+    printf("       Link vs Confine inside the regions: %d pixels differ\n", insideLinkVsConfine);
+    check(insideLinkVsConfine > 0,
+          "Threshold 0.5, Link carries colour across the gaps, so it is not Confine");
+
+    printf("\n%s (%d failure%s)\n", failures ? "REGION MODE IS BROKEN" : "REGION MODE SOUND",
            failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

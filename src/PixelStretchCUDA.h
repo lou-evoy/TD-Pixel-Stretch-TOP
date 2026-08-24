@@ -30,6 +30,13 @@ enum class Channel : int32_t
     Red = 4, Green = 5, Blue = 6, Alpha = 7,
 };
 
+enum class RegionMode : int32_t
+{
+    Confine = 0,
+    Link    = 1,
+    Bleed   = 2,
+};
+
 enum class DepthCompare : int32_t
 {
     Off      = 0,
@@ -62,8 +69,7 @@ struct Params
     float        depthMax     = 0.75f;
     float        maskThreshold = 0.5f;
 
-    bool         confine      = true;
-    bool         bleed        = true;
+    RegionMode   region       = RegionMode::Confine;
 
     auxtex::AuxTex depthTex;
     auxtex::AuxTex maskTex;

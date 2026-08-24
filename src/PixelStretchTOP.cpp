@@ -190,8 +190,9 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         p.depthMax = std::max(lo, hi);
     }
     p.maskThreshold = (float)std::clamp(inputs->getParDouble("Maskthreshold"), 0.0, 1.0);
-    p.confine       = inputs->getParInt("Confine") != 0;
-    p.bleed         = inputs->getParInt("Bleed") != 0;
+    p.region        = (pixelstretch::RegionMode)std::clamp(
+                          inputs->getParInt("Region"), 0,
+                          (int)pixelstretch::RegionMode::Bleed);
 
     if (!myContext->beginCUDAOperations(nullptr))
     {
@@ -449,20 +450,14 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
     }
 
     {
-        OP_NumericParameter np("Confine");
-        np.label = "Confine To Region";
-        np.page  = maskPage;
-        np.defaultValues[0] = 1.0;
-        OP_ParAppendResult res = manager->appendToggle(np);
-        assert(res == OP_ParAppendResult::Success);
-    }
-
-    {
-        OP_NumericParameter np("Bleed");
-        np.label = "Bleed Outside Region";
-        np.page  = maskPage;
-        np.defaultValues[0] = 1.0;
-        OP_ParAppendResult res = manager->appendToggle(np);
+        static const char* names[]  = { "Confine", "Link", "Bleed" };
+        static const char* labels[] = { "Confine To Region", "Link Regions",
+                                        "Bleed Outside Region" };
+        OP_StringParameter sp("Region");
+        sp.label = "Region Mode";
+        sp.page  = maskPage;
+        sp.defaultValue = "Confine";
+        OP_ParAppendResult res = manager->appendMenu(sp, 3, names, labels);
         assert(res == OP_ParAppendResult::Success);
     }
 
