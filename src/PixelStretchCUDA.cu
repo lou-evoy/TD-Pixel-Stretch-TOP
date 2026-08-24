@@ -235,7 +235,7 @@ __global__ void writeKernel(
     int N = width * height;
     int L = (axis == Axis::Horizontal) ? width : height;
     const bool asc = (order == Order::Ascending);
-    const bool passOutside = (mode != RegionMode::HoldEdge);
+    const bool passOutside = (mode == RegionMode::Confine);
     const bool overInput   = (mode == RegionMode::Bleed);
     for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
     {

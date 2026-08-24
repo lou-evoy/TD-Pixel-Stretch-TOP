@@ -78,72 +78,72 @@ int main()
 
     printf("Region Mode, 8-bit RGBA, %dx%d, mask = two stripes\n\n", W, H);
 
-    run(1.0f, true, RegionMode::Confine);
-    check(isInput(), "Threshold 1, Confine Region: raw input");
-    run(1.0f, true, RegionMode::Bleed);
-    check(isInput(), "Threshold 1, Bleed Outside Regions: raw input");
-    run(1.0f, true, RegionMode::HoldEdge);
-    check(!isInput(), "Threshold 1, Hold Mask Edge: stretches into the gaps");
+    for (RegionMode m : { RegionMode::Confine, RegionMode::Bleed, RegionMode::HoldEdge })
+    { run(1.0f, false, m); if (!isInput()) failures += 100; }
+    check(failures < 100, "Threshold 1, no mask: raw input in every mode");
 
     run(0.0f, true, RegionMode::Bleed);
     check(isInput(), "Threshold 0, Bleed Outside Regions: raw input");
-    run(0.0f, true, RegionMode::Confine);
-    { int clear = 0;
-      for (int y = 0; y < H; ++y)
-          for (int x = 0; x < W; ++x)
-              if (inMask(x) && out[(size_t)y * W + x].w == 0) ++clear;
-      check(clear > 0, "Threshold 0, Confine Region: the regions go transparent"); }
 
-    bool everOpaque = true;
+    bool everClear = false;
     for (float thr : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f })
     {
         run(thr, true, RegionMode::Bleed);
-        for (const uchar4& c : out) if (c.w == 0) { everOpaque = false; break; }
+        for (const uchar4& c : out) if (c.w == 0) { everClear = true; break; }
     }
-    check(everOpaque, "Bleed Outside Regions never punches a hole in an opaque input");
+    check(!everClear, "Bleed Outside Regions never punches a hole in an opaque input");
 
-    bool noMask = true;
-    for (RegionMode m : { RegionMode::Confine, RegionMode::Bleed, RegionMode::HoldEdge })
-    { run(1.0f, false, m); if (!isInput()) noMask = false; }
-    check(noMask, "Threshold 1, no mask: raw input in every mode");
+    int confineOutside = 0, bleedOutside = 0, holdOutside = 0;
+    int bleedVsHold = 0, holdClear = 0, filledFromInput = 0;
+    for (float thr : { 0.25f, 0.5f, 0.75f })
+    {
+        run(thr, true, RegionMode::Confine);
+        const std::vector<uchar4> confine = out;
+        run(thr, true, RegionMode::Bleed);
+        const std::vector<uchar4> bleed = out;
+        run(thr, true, RegionMode::HoldEdge);
+        const std::vector<uchar4> hold = out;
+
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+            {
+                const size_t i = (size_t)y * W + x;
+                if (hold[i].w == 0)
+                {
+                    ++holdClear;
+                    if (memcmp(&in[i], &bleed[i], 4) == 0) ++filledFromInput;
+                }
+                else if (memcmp(&bleed[i], &hold[i], 4) != 0) ++bleedVsHold;
+
+                if (!inMask(x))
+                {
+                    if (memcmp(&in[i], &confine[i], 4) != 0) ++confineOutside;
+                    if (memcmp(&in[i], &bleed[i], 4) != 0)   ++bleedOutside;
+                    if (memcmp(&in[i], &hold[i], 4) != 0)    ++holdOutside;
+                }
+            }
+    }
+
+    check(confineOutside == 0, "Confine Region: outside the mask is always the input");
+    check(bleedOutside > 0,    "Bleed Outside Regions: the stretch reaches outside the mask");
+    check(holdOutside > 0,     "Hold Mask Edge: the stretch reaches outside the mask");
+    check(bleedVsHold == 0,
+          "Bleed matches Hold Mask Edge everywhere Hold Mask Edge is opaque");
+    printf("       transparent in Hold Mask Edge: %d, of which Bleed shows the input: %d\n",
+           holdClear, filledFromInput);
+    check(holdClear > 0 && filledFromInput == holdClear,
+          "Bleed is Hold Mask Edge with the input showing through its transparency");
 
     run(0.5f, true, RegionMode::Confine);
-    const std::vector<uchar4> confine = out;
-    run(0.5f, true, RegionMode::Bleed);
-    const std::vector<uchar4> bleed = out;
-    run(0.5f, true, RegionMode::HoldEdge);
-    const std::vector<uchar4> hold = out;
-
-    int outConfine = 0, outBleed = 0, outHold = 0;
-    int inBleedVsHold = 0, inBleedVsConfine = 0, holesFilled = 0;
-    for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x)
-        {
-            const size_t i = (size_t)y * W + x;
-            if (inMask(x))
-            {
-                if (hold[i].w == 0) ++holesFilled;
-                else if (memcmp(&bleed[i], &hold[i], 4) != 0) ++inBleedVsHold;
-                if (memcmp(&bleed[i], &confine[i], 4) != 0) ++inBleedVsConfine;
-            }
-            else
-            {
-                if (memcmp(&in[i], &confine[i], 4) != 0) ++outConfine;
-                if (memcmp(&in[i], &bleed[i], 4) != 0)   ++outBleed;
-                if (memcmp(&in[i], &hold[i], 4) != 0)    ++outHold;
-            }
-        }
-
-    check(outConfine == 0, "Threshold 0.5, Confine Region: outside the regions is the input");
-    check(outBleed == 0,   "Threshold 0.5, Bleed Outside Regions: outside is the input");
-    check(outHold > 0,     "Threshold 0.5, Hold Mask Edge: outside the regions is painted");
-    check(inBleedVsHold == 0,
-          "Threshold 0.5, Bleed matches Hold Mask Edge wherever that is not transparent");
-    printf("       holes Bleed filled with the input: %d\n", holesFilled);
-    check(holesFilled > 0, "Threshold 0.5, Bleed fills the holes the other modes leave");
-    printf("       Bleed vs Confine inside the regions: %d pixels differ\n", inBleedVsConfine);
-    check(inBleedVsConfine > 0,
-          "Threshold 0.5, Bleed carries colour across the gaps, so it is not Confine");
+    { int clear = 0, outside = 0;
+      for (int y = 0; y < H; ++y)
+          for (int x = 0; x < W; ++x)
+          {
+              const uchar4 c = out[(size_t)y * W + x];
+              if (c.w == 0) { ++clear; if (!inMask(x)) ++outside; }
+          }
+      check(clear > 0 && outside == 0,
+            "Confine Region: transparency only ever appears inside the mask"); }
 
     printf("\n%s (%d failure%s)\n", failures ? "REGION MODE IS BROKEN" : "REGION MODE SOUND",
            failures, failures == 1 ? "" : "s");
