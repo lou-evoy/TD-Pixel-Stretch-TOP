@@ -229,12 +229,14 @@ __global__ void writeKernel(
     const E* __restrict__ scanFwd, const E* __restrict__ scanBack,
     Order order, bool haveSecondary, bool fade, float fadeAmount, float stretchLength,
     int width, int height, Axis axis,
-    cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region, bool passOutside,
+    cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region, RegionMode mode,
     const E* __restrict__ span, cudaSurfaceObject_t outSurf)
 {
     int N = width * height;
     int L = (axis == Axis::Horizontal) ? width : height;
     const bool asc = (order == Order::Ascending);
+    const bool passOutside = (mode != RegionMode::HoldEdge);
+    const bool overInput   = (mode == RegionMode::Bleed);
     for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
     {
         int x, y;
@@ -251,7 +253,8 @@ __global__ void writeKernel(
             continue;
         }
 
-        const PX untouched = maskOpen ? pixio::zeroWord<PX>() : pixio::readPixel<PX>(inSurf, x, y);
+        const PX untouched = (overInput || !maskOpen)
+            ? pixio::readPixel<PX>(inSurf, x, y) : pixio::zeroWord<PX>();
 
         const E prim = asc ? scanFwd[k] : scanBack[k];
 
@@ -468,7 +471,7 @@ static cudaError_t runStages(
     writeKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
         scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount, p.stretchLength,
         W, H, p.axis,
-        inSurf, writeRegion, p.region != RegionMode::Bleed, spanPtr, outSurf);
+        inSurf, writeRegion, p.region, spanPtr, outSurf);
     PS_CUDA_CHECK_LAUNCH(outError);
 
     return cudaSuccess;

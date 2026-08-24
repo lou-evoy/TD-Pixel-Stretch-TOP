@@ -32,9 +32,9 @@ enum class Channel : int32_t
 
 enum class RegionMode : int32_t
 {
-    Confine = 0,
-    Link    = 1,
-    Bleed   = 2,
+    Confine  = 0,
+    Bleed    = 1,
+    HoldEdge = 2,
 };
 
 enum class DepthCompare : int32_t
