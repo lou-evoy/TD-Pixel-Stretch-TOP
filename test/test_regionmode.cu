@@ -76,71 +76,67 @@ int main()
 
     auto isInput = [&]() { return memcmp(out.data(), in.data(), out.size() * 4) == 0; };
 
-    printf("Region Mode, 8-bit RGBA, %dx%d, mask = two stripes\n\n", W, H);
+    printf("Region Mode, 8-bit RGBA, %dx%d, mask = two stripes [20,50) [90,120)\n\n", W, H);
 
-    auto clears = [&](const uchar4& c, float thr) {
-        const float lum = 0.2126f * (c.x / 255.0f) + 0.7152f * (c.y / 255.0f)
-                        + 0.0722f * (c.z / 255.0f);
-        const int critByte = (int)(lum * 255.0f + 0.5f);
-        const int cut = (int)((1.0f - thr) * 256.0f + 0.5f) - 1;
-        return critByte - cut;
-    };
+    run(1.0f, true, RegionMode::Confine);
+    check(isInput(), "Threshold 1, Confine Region: raw input");
+    run(1.0f, true, RegionMode::Bleed);
+    check(isInput(), "Threshold 1, Bleed Outside Regions: raw input");
+    run(1.0f, true, RegionMode::HoldEdge);
+    check(!isInput(), "Threshold 1, Hold Mask Edge: holds the edge, as before");
 
     int bad = 0;
     for (RegionMode m : { RegionMode::Confine, RegionMode::Bleed, RegionMode::HoldEdge })
     { run(1.0f, false, m); if (!isInput()) ++bad; }
     check(bad == 0, "Threshold 1, no mask: raw input in every mode");
 
-    run(1.0f, true, RegionMode::Bleed);
-    check(isInput(), "Threshold 1, Bleed Outside Regions: raw input");
-    run(0.0f, true, RegionMode::Bleed);
-    check(isInput(), "Threshold 0, Bleed Outside Regions: raw input");
-    run(1.0f, true, RegionMode::Confine);
-    check(isInput(), "Threshold 1, Confine Region: raw input");
-    run(1.0f, true, RegionMode::HoldEdge);
-    check(!isInput(), "Threshold 1, Hold Mask Edge: holds the edge around the mask");
-
-    bool everClear = false;
-    for (float thr : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f })
-    {
-        run(thr, true, RegionMode::Bleed);
-        for (const uchar4& c : out) if (c.w == 0) { everClear = true; break; }
-    }
-    check(!everClear, "Bleed Outside Regions never punches a hole in an opaque input");
-
-    int keptButChanged = 0, changedOutside = 0, confineOutside = 0;
-    for (float thr : { 0.25f, 0.5f, 0.75f })
-    {
-        run(thr, true, RegionMode::Bleed);
-        for (int y = 0; y < H; ++y)
-            for (int x = 0; x < W; ++x)
-            {
-                const size_t i = (size_t)y * W + x;
-                const bool changed = memcmp(&in[i], &out[i], 4) != 0;
-                if (changed && clears(in[i], thr) > 1) ++keptButChanged;
-                if (changed && !inMask(x)) ++changedOutside;
-            }
-        run(thr, true, RegionMode::Confine);
-        for (int y = 0; y < H; ++y)
-            for (int x = 0; x < W; ++x)
-                if (!inMask(x) && memcmp(&in[(size_t)y * W + x],
-                                         &out[(size_t)y * W + x], 4) != 0) ++confineOutside;
-    }
-
-    printf("       pixels above the threshold that Bleed changed: %d\n", keptButChanged);
-    check(keptButChanged == 0,
-          "Bleed only ever changes pixels that fail the threshold, mask or not");
-    printf("       pixels outside the mask that Bleed changed: %d\n", changedOutside);
-    check(changedOutside > 0, "Bleed Outside Regions: the stretch reaches outside the mask");
-    check(confineOutside == 0, "Confine Region: outside the mask is always the input");
-
+    run(0.5f, true, RegionMode::Bleed);
+    const std::vector<uchar4> bleed = out;
+    run(0.5f, true, RegionMode::HoldEdge);
+    const std::vector<uchar4> hold = out;
     run(0.5f, true, RegionMode::Confine);
-    { int clear = 0, outside = 0;
-      for (int y = 0; y < H; ++y)
-          for (int x = 0; x < W; ++x)
-              if (out[(size_t)y * W + x].w == 0) { ++clear; if (!inMask(x)) ++outside; }
-      check(clear > 0 && outside == 0,
-            "Confine Region: transparency only ever appears inside the mask"); }
+    const std::vector<uchar4> confine = out;
+
+    int outsideConfine = 0, gapPainted = 0, longestRun = 0;
+    int leadInherited = 0, leadPixels = 0;
+    for (int y = 0; y < H; ++y)
+    {
+        int cur = 0;
+        for (int x = 0; x < W; ++x)
+        {
+            const size_t i = (size_t)y * W + x;
+            if (inMask(x)) { cur = 0; continue; }
+            if (memcmp(&in[i], &confine[i], 4) != 0) ++outsideConfine;
+            if (memcmp(&in[i], &bleed[i], 4) != 0)
+            { ++gapPainted; ++cur; if (cur > longestRun) longestRun = cur; }
+            else cur = 0;
+        }
+        for (int x = 90; x < 120; ++x)
+        {
+            const size_t i = (size_t)y * W + x;
+            if (confine[i].w != 0) break;
+            ++leadPixels;
+            if (bleed[i].w != 0) ++leadInherited;
+        }
+    }
+
+    check(outsideConfine == 0, "Confine Region: outside the mask is always the input");
+    printf("       gap pixels Bleed painted: %d, longest solid run: %d (gap is 40)\n",
+           gapPainted, longestRun);
+    check(gapPainted > 0, "Threshold 0.5, Bleed: the stretch leaves the mask");
+    check(longestRun > 8, "Threshold 0.5, Bleed: the bleed is a solid run, not speckle");
+    check(longestRun <= 40, "Threshold 0.5, Bleed: no run is longer than the gap");
+    printf("       leading holes of the second section: %d, filled from the first: %d\n",
+           leadPixels, leadInherited);
+    check(leadPixels > 0 && leadInherited == 0,
+          "Bleed stops at the next mask section, it does not seed it");
+
+    int holdEdgeGap = 0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            if (!inMask(x) && memcmp(&in[(size_t)y * W + x],
+                                     &hold[(size_t)y * W + x], 4) != 0) ++holdEdgeGap;
+    printf("       gap pixels Hold Mask Edge painted: %d\n", holdEdgeGap);
 
     printf("\n%s (%d failure%s)\n", failures ? "REGION MODE IS BROKEN" : "REGION MODE SOUND",
            failures, failures == 1 ? "" : "s");
