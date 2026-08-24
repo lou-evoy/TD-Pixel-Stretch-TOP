@@ -156,6 +156,18 @@ __global__ void regionKernel(
     }
 }
 
+template <pixio::Prec PREC, pixio::Sem SEM, typename PX>
+static __device__ __forceinline__ bool
+clearsThresholdFor(PX w, Channel criterion, int keptThreshInt)
+{
+    float crit = channelValue(pixio::decode<PREC, SEM, PX>(w), criterion);
+    int critByte = (int)(fminf(fmaxf(crit, 0.0f), 1.0f) * 255.0f + 0.5f);
+    if constexpr (PREC == pixio::Prec::U8)
+        return (critByte > keptThreshInt);
+    else
+        return (crit > ((float)keptThreshInt + 0.5f) * (1.0f / 255.0f));
+}
+
 template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void ingestKernel(
     cudaSurfaceObject_t inSurf, int width, int height, Axis axis,
@@ -181,13 +193,8 @@ __global__ void ingestKernel(
 
         const PX w = pixio::readPixel<PX>(inSurf, x, y);
 
-        float crit = channelValue(pixio::decode<PREC, SEM, PX>(w), criterion);
-        int critByte = (int)(fminf(fmaxf(crit, 0.0f), 1.0f) * 255.0f + 0.5f);
-        bool clearsThreshold;
-        if constexpr (PREC == pixio::Prec::U8)
-            clearsThreshold = (critByte > keptThreshInt);
-        else
-            clearsThreshold = (crit > ((float)keptThreshInt + 0.5f) * (1.0f / 255.0f));
+        const bool clearsThreshold =
+            clearsThresholdFor<PREC, SEM, PX>(w, criterion, keptThreshInt);
         int pos = k - (k / L) * L;
 
         uint8_t r;
@@ -228,6 +235,7 @@ template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void writeKernel(
     const E* __restrict__ scanFwd, const E* __restrict__ scanBack,
     Order order, bool haveSecondary, bool fade, float fadeAmount, float stretchLength,
+    Channel criterion, int keptThreshInt,
     int width, int height, Axis axis,
     cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region, RegionMode mode,
     const E* __restrict__ span, cudaSurfaceObject_t outSurf)
@@ -253,8 +261,21 @@ __global__ void writeKernel(
             continue;
         }
 
-        const PX untouched = (overInput || !maskOpen)
-            ? pixio::readPixel<PX>(inSurf, x, y) : pixio::zeroWord<PX>();
+        PX self;
+        bool keepsSelf = false;
+        if (overInput)
+        {
+            self = pixio::readPixel<PX>(inSurf, x, y);
+            keepsSelf = clearsThresholdFor<PREC, SEM, PX>(self, criterion, keptThreshInt);
+        }
+        if (keepsSelf)
+        {
+            pixio::writePixel<PX>(outSurf, x, y, self);
+            continue;
+        }
+
+        const PX untouched = overInput ? self
+            : (maskOpen ? pixio::zeroWord<PX>() : pixio::readPixel<PX>(inSurf, x, y));
 
         const E prim = asc ? scanFwd[k] : scanBack[k];
 
@@ -470,6 +491,7 @@ static cudaError_t runStages(
 
     writeKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
         scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount, p.stretchLength,
+        p.criterion, keptThreshInt,
         W, H, p.axis,
         inSurf, writeRegion, p.region, spanPtr, outSurf);
     PS_CUDA_CHECK_LAUNCH(outError);
