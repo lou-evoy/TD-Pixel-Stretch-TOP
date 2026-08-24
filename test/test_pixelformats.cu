@@ -101,6 +101,7 @@ static bool runCase(const Case& c, int W, int H)
 
     auto run = [&](Params p) -> bool {
         p.width = W; p.height = H; p.fmt = f;
+        p.compositeOp = comp::Op::Off;
         err = nullptr;
         cudaError_t r = st.process(sIn.s, sOut.s, p, 0, &err);
         cudaDeviceSynchronize();

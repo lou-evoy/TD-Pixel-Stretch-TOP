@@ -230,7 +230,8 @@ __global__ void writeKernel(
     Order order, bool haveSecondary, bool fade, float fadeAmount, float stretchLength,
     int width, int height, Axis axis,
     cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region, bool confine,
-    const E* __restrict__ span, cudaSurfaceObject_t outSurf)
+    const E* __restrict__ span, cudaSurfaceObject_t outSurf,
+    comp::Op op, float mix)
 {
     int N = width * height;
     int L = (axis == Axis::Horizontal) ? width : height;
@@ -244,64 +245,75 @@ __global__ void writeKernel(
         const bool depthOpen = (r & R_DEPTH) != 0;
         const bool maskOpen  = (r & R_MASK)  != 0;
 
+        PX out;
         if (!depthOpen || (confine && !maskOpen))
         {
-
-            pixio::writePixel<PX>(outSurf, x, y, pixio::readPixel<PX>(inSurf, x, y));
-            continue;
-        }
-
-        const PX untouched = maskOpen ? pixio::zeroWord<PX>() : pixio::readPixel<PX>(inSurf, x, y);
-
-        const E prim = asc ? scanFwd[k] : scanBack[k];
-
-        PX out;
-        if (!(prim & Elem<E>::VAL))
-        {
-            out = untouched;
+            out = pixio::readPixel<PX>(inSurf, x, y);
         }
         else
         {
-            const int line  = k / L;
-            int pos         = k - line * L;
-            int survivorPos = (int)(prim & Elem<E>::POS);
+            const PX untouched = maskOpen ? pixio::zeroWord<PX>()
+                                          : pixio::readPixel<PX>(inSurf, x, y);
+            const E prim = asc ? scanFwd[k] : scanBack[k];
 
-            PX color = survivorColor<PX>(inSurf, line, survivorPos, axis);
-            int d           = asc ? (pos - survivorPos) : (survivorPos - pos);
-
-            if (d == 0 || !haveSecondary)
+            if (!(prim & Elem<E>::VAL))
             {
-                out = color;
+                out = untouched;
             }
             else
             {
-                const E sec = asc ? scanBack[k] : scanFwd[k];
+                const int line  = k / L;
+                int pos         = k - line * L;
+                int survivorPos = (int)(prim & Elem<E>::POS);
 
-                int boundary;
-                if (sec & Elem<E>::VAL) boundary = (int)(sec & Elem<E>::POS);
-                else if (span)   { int edge = (int)(span[k] & Elem<E>::POS);
-                                   boundary = asc ? (edge + 1) : (edge - 1); }
-                else             boundary = asc ? L : -1;
-                int S = asc ? (boundary - survivorPos) : (survivorPos - boundary);
-                float stretchSpan = stretchLength * (float)S;
+                PX color = survivorColor<PX>(inSurf, line, survivorPos, axis);
+                int d           = asc ? (pos - survivorPos) : (survivorPos - pos);
 
-                if ((float)d > stretchSpan)
+                if (d == 0 || !haveSecondary)
                 {
-                    out = untouched;
+                    out = color;
                 }
                 else
                 {
-                    float bright = 1.0f;
-                    if (fade && stretchSpan > 0.0f)
-                    {
-                        float t = (float)d / stretchSpan;
-                        bright = 1.0f - fadeAmount * t;
-                        if (bright < 0.0f) bright = 0.0f;
-                    }
+                    const E sec = asc ? scanBack[k] : scanFwd[k];
 
-                    out = pixio::scaleColour<PREC, SEM, PX>(color, bright);
+                    int boundary;
+                    if (sec & Elem<E>::VAL) boundary = (int)(sec & Elem<E>::POS);
+                    else if (span)   { int edge = (int)(span[k] & Elem<E>::POS);
+                                       boundary = asc ? (edge + 1) : (edge - 1); }
+                    else             boundary = asc ? L : -1;
+                    int S = asc ? (boundary - survivorPos) : (survivorPos - boundary);
+                    float stretchSpan = stretchLength * (float)S;
+
+                    if ((float)d > stretchSpan)
+                    {
+                        out = untouched;
+                    }
+                    else
+                    {
+                        float bright = 1.0f;
+                        if (fade && stretchSpan > 0.0f)
+                        {
+                            float t = (float)d / stretchSpan;
+                            bright = 1.0f - fadeAmount * t;
+                            if (bright < 0.0f) bright = 0.0f;
+                        }
+
+                        out = pixio::scaleColour<PREC, SEM, PX>(color, bright);
+                    }
                 }
             }
+        }
+        if (op != comp::Op::Off)
+        {
+            const float4 fxc = pixio::decode<PREC, SEM, PX>(out);
+            const float4 ogc = pixio::decode<PREC, SEM, PX>(pixio::readPixel<PX>(inSurf, x, y));
+            float4 c = comp::blend(op, fxc, ogc, x, y);
+            c.x = ogc.x + (c.x - ogc.x) * mix;
+            c.y = ogc.y + (c.y - ogc.y) * mix;
+            c.z = ogc.z + (c.z - ogc.z) * mix;
+            c.w = ogc.w + (c.w - ogc.w) * mix;
+            out = pixio::encode<PREC, SEM, PX>(c);
         }
         pixio::writePixel<PX>(outSurf, x, y, out);
     }
@@ -468,7 +480,8 @@ static cudaError_t runStages(
     writeKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
         scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount, p.stretchLength,
         W, H, p.axis,
-        inSurf, writeRegion, p.confine, spanPtr, outSurf);
+        inSurf, writeRegion, p.confine, spanPtr, outSurf,
+        p.compositeOp, p.compositeMix);
     PS_CUDA_CHECK_LAUNCH(outError);
 
     return cudaSuccess;
