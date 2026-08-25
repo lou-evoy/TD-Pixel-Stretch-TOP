@@ -183,15 +183,11 @@ template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void ingestKernel(
     cudaSurfaceObject_t inSurf, int width, int height, Axis axis,
     Channel criterion, int keptThreshInt, bool wantFwd, bool wantBack,
-    const uint8_t* __restrict__ region, bool confine,
-
-    bool inlineRegion,
+    const uint8_t* __restrict__ region, bool confine, bool inlineRegion,
     auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
     float depthValue, float depthTol, float depthMin, float depthMax,
     auxtex::AuxTex maskTex, float maskThreshold,
-
     uint8_t* __restrict__ regionOut,
-
     E* __restrict__ span, bool spanAsc,
     E* __restrict__ scan, E* __restrict__ scanBack)
 {
@@ -255,19 +251,17 @@ __global__ void ingestKernel(
     }
 }
 
-template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
+template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX, bool CONFINE>
 __global__ void writeKernel(
     const E* __restrict__ scanFwd, const E* __restrict__ scanBack,
     Order order, bool haveSecondary, bool fade, float fadeAmount, float stretchLength,
     int width, int height, Axis axis,
-    cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region, bool confine,
+    cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region,
     const E* __restrict__ span, cudaSurfaceObject_t outSurf)
 {
     int N = width * height;
     int L = (axis == Axis::Horizontal) ? width : height;
     const bool asc = (order == Order::Ascending);
-    const bool passOutside = confine;
-    const bool noEdgeHold  = !confine;
     for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
     {
         int x, y;
@@ -277,9 +271,8 @@ __global__ void writeKernel(
         const bool depthOpen = (r & R_DEPTH) != 0;
         const bool maskOpen  = (r & R_MASK)  != 0;
 
-        if (!depthOpen || (passOutside && !maskOpen))
+        if (!depthOpen || (CONFINE && !maskOpen))
         {
-
             pixio::writePixel<PX>(outSurf, x, y, pixio::readPixel<PX>(inSurf, x, y));
             continue;
         }
@@ -304,7 +297,7 @@ __global__ void writeKernel(
             int d           = asc ? (pos - survivorPos) : (survivorPos - pos);
 
             bool edgeHold = false;
-            if (noEdgeHold && !maskOpen && region != nullptr)
+            if constexpr (!CONFINE) if (!maskOpen && region != nullptr)
             {
                 const int np = asc ? (survivorPos + 1) : (survivorPos - 1);
                 edgeHold = !(np >= 0 && np < L
@@ -511,10 +504,9 @@ static cudaError_t runStages(
 
     const uint8_t* writeRegion = regionActive ? regionAll : nullptr;
 
-    writeKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
-        scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount, p.stretchLength,
-        W, H, p.axis,
-        inSurf, writeRegion, p.confine, spanPtr, outSurf);
+    #define PS_WRITE(CONF)                                                                   writeKernel<E, PREC, SEM, PX, CONF><<<grid, BS, 0, stream>>>(                             scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount,                         p.stretchLength, W, H, p.axis,                                                        inSurf, writeRegion, spanPtr, outSurf)
+    if (p.confine) PS_WRITE(true); else PS_WRITE(false);
+    #undef PS_WRITE
     PS_CUDA_CHECK_LAUNCH(outError);
 
     return cudaSuccess;
