@@ -220,20 +220,22 @@ __global__ void ingestKernel(
                 (uint8_t)(R_DEPTH | (mode == RegionMode::Confine ? R_MASK : 0u));
             if (pos > 0       && (((region[k - 1] ^ r) & bar) != 0u)) fwdHead  = true;
             if (pos < (L - 1) && (((region[k + 1] ^ r) & bar) != 0u)) backHead = true;
-            if (mode == RegionMode::Bleed && (r & R_MASK) != 0)
-            {
-                if (pos > 0       && (region[k - 1] & R_MASK) == 0) fwdHead  = true;
-                if (pos < (L - 1) && (region[k + 1] & R_MASK) == 0) backHead = true;
-            }
         }
 
-        if (wantFwd)  scan[k]     = packElem<E>(fwdHead,  survive, (uint32_t)pos);
-        if (wantBack) scanBack[k] = packElem<E>(backHead, survive, (uint32_t)pos);
         if (span)
         {
             const bool head = spanAsc ? backHead : fwdHead;
             span[k] = packElem<E>(head, head, (uint32_t)pos);
         }
+
+        if (region != nullptr && mode == RegionMode::Bleed && (r & R_MASK) != 0)
+        {
+            if (pos > 0       && (region[k - 1] & R_MASK) == 0) fwdHead  = true;
+            if (pos < (L - 1) && (region[k + 1] & R_MASK) == 0) backHead = true;
+        }
+
+        if (wantFwd)  scan[k]     = packElem<E>(fwdHead,  survive, (uint32_t)pos);
+        if (wantBack) scanBack[k] = packElem<E>(backHead, survive, (uint32_t)pos);
     }
 }
 
