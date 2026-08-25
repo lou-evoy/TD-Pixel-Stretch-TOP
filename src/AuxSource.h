@@ -74,7 +74,7 @@ public:
         myArrayInfo = myInput->getCUDAArray(acquire, nullptr);
     }
 
-    // Asking TouchDesigner for a second input hangs it; the aux textures come from parameters.
+    // Aux textures come from TOP-reference parameters: no wiring, any source, any resolution.
 
     bool requestPar(const TD::OP_Inputs* inputs, const char* parName, cudaStream_t stream)
     {

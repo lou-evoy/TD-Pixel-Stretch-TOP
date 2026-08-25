@@ -24,7 +24,7 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
     info->customOPInfo.authorName->setString("SAT");
     info->customOPInfo.authorEmail->setString("levoy@sat.qc.ca");
 
-    // One input only: asking TouchDesigner for a second one hangs it (see AuxSource.h).
+    // One wired input; the aux textures are TOP-reference parameters (see AuxSource.h).
 
     info->customOPInfo.minInputs = 1;
     info->customOPInfo.maxInputs = 1;
