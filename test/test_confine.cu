@@ -53,14 +53,15 @@ int main()
     PixelStretcher ps;
     std::vector<uchar4> out((size_t)W * H);
 
-    auto run = [&](float threshold, bool haveMask, RegionMode mode) {
+    auto run = [&](float threshold, bool haveMask, bool confine, Order o) {
         Params p;
         p.width = W; p.height = H;
         p.fmt = { pixio::Prec::U8, pixio::Sem::RGBA, 4, 4 };
         p.criterion = Channel::Luminance;
         p.threshold = threshold;
         p.stretchLength = 1.0f;
-        p.region = mode;
+        p.confine = confine;
+        p.order = o;
         if (haveMask)
         {
             p.maskTex.tex = tMask; p.maskTex.width = W; p.maskTex.height = H;
@@ -76,29 +77,23 @@ int main()
 
     auto isInput = [&]() { return memcmp(out.data(), in.data(), out.size() * 4) == 0; };
 
-    printf("Region Mode, 8-bit RGBA, %dx%d, mask = two stripes [20,50) [90,120)\n\n", W, H);
+    printf("Confine To Region, 8-bit RGBA, %dx%d, mask = [20,50) [90,120)\n\n", W, H);
 
-    run(1.0f, true, RegionMode::Confine);
-    check(isInput(), "Threshold 1, Confine Region: raw input");
-    run(1.0f, true, RegionMode::Bleed);
-    check(isInput(), "Threshold 1, Bleed Outside Regions: raw input");
-    run(1.0f, true, RegionMode::HoldEdge);
-    check(!isInput(), "Threshold 1, Hold Mask Edge: holds the edge, as before");
+    run(1.0f, true, true, Order::Ascending);
+    check(isInput(), "Threshold 1, Confine on: raw input");
+    run(1.0f, true, false, Order::Ascending);
+    check(isInput(), "Threshold 1, Confine off: raw input");
+    run(1.0f, false, true, Order::Ascending);
+    bool noMaskOn = isInput();
+    run(1.0f, false, false, Order::Ascending);
+    check(noMaskOn && isInput(), "Threshold 1, no mask: raw input either way");
 
-    int bad = 0;
-    for (RegionMode m : { RegionMode::Confine, RegionMode::Bleed, RegionMode::HoldEdge })
-    { run(1.0f, false, m); if (!isInput()) ++bad; }
-    check(bad == 0, "Threshold 1, no mask: raw input in every mode");
+    run(0.5f, true, true, Order::Ascending);
+    const std::vector<uchar4> on = out;
+    run(0.5f, true, false, Order::Ascending);
+    const std::vector<uchar4> off = out;
 
-    run(0.5f, true, RegionMode::Bleed);
-    const std::vector<uchar4> bleed = out;
-    run(0.5f, true, RegionMode::HoldEdge);
-    const std::vector<uchar4> hold = out;
-    run(0.5f, true, RegionMode::Confine);
-    const std::vector<uchar4> confine = out;
-
-    int outsideConfine = 0, gapPainted = 0, longestRun = 0;
-    int leadInherited = 0, leadPixels = 0;
+    int outsideOn = 0, gapPainted = 0, longestRun = 0, leadPixels = 0, leadInherited = 0;
     for (int y = 0; y < H; ++y)
     {
         int cur = 0;
@@ -106,39 +101,39 @@ int main()
         {
             const size_t i = (size_t)y * W + x;
             if (inMask(x)) { cur = 0; continue; }
-            if (memcmp(&in[i], &confine[i], 4) != 0) ++outsideConfine;
-            if (memcmp(&in[i], &bleed[i], 4) != 0)
+            if (memcmp(&in[i], &on[i], 4) != 0) ++outsideOn;
+            if (memcmp(&in[i], &off[i], 4) != 0)
             { ++gapPainted; ++cur; if (cur > longestRun) longestRun = cur; }
             else cur = 0;
         }
         for (int x = 90; x < 120; ++x)
         {
             const size_t i = (size_t)y * W + x;
-            if (confine[i].w != 0) break;
+            if (on[i].w != 0) break;
             ++leadPixels;
-            if (bleed[i].w != 0) ++leadInherited;
+            if (off[i].w != 0) ++leadInherited;
         }
     }
 
-    check(outsideConfine == 0, "Confine Region: outside the mask is always the input");
-    printf("       gap pixels Bleed painted: %d, longest solid run: %d (gap is 40)\n",
+    check(outsideOn == 0, "Confine on: outside the mask is always the input");
+    printf("       gap pixels painted, Confine off: %d, longest solid run: %d (gap is 40)\n",
            gapPainted, longestRun);
-    check(gapPainted > 0, "Threshold 0.5, Bleed: the stretch leaves the mask");
-    check(longestRun > 8, "Threshold 0.5, Bleed: the bleed is a solid run, not speckle");
-    check(longestRun <= 40, "Threshold 0.5, Bleed: no run is longer than the gap");
+    check(gapPainted > 0, "Confine off: the stretch leaves the mask");
+    check(longestRun > 8, "Confine off: the bleed is a solid run, not speckle");
+    check(longestRun <= 40, "Confine off: no run is longer than the gap");
     printf("       leading holes of the second section: %d, filled from the first: %d\n",
            leadPixels, leadInherited);
     check(leadPixels > 0 && leadInherited == 0,
-          "Bleed stops at the next mask section, it does not seed it");
+          "Confine off: the bleed stops at the next mask section");
 
-    int holdEdgeGap = 0;
-    for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x)
-            if (!inMask(x) && memcmp(&in[(size_t)y * W + x],
-                                     &hold[(size_t)y * W + x], 4) != 0) ++holdEdgeGap;
-    printf("       gap pixels Hold Mask Edge painted: %d\n", holdEdgeGap);
+    run(0.5f, true, false, Order::Descending);
+    int dirDiff = 0;
+    for (size_t i = 0; i < out.size(); ++i)
+        if (memcmp(&off[i], &out[i], 4) != 0) ++dirDiff;
+    printf("       ascending vs descending, Confine off: %d pixels differ\n", dirDiff);
+    check(dirDiff > 0, "Confine off: the bleed direction follows Stretch Order");
 
-    printf("\n%s (%d failure%s)\n", failures ? "REGION MODE IS BROKEN" : "REGION MODE SOUND",
+    printf("\n%s (%d failure%s)\n", failures ? "CONFINE IS BROKEN" : "CONFINE SOUND",
            failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

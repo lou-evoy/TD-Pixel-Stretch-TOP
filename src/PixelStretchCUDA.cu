@@ -139,6 +139,17 @@ regionBits(auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
     return r;
 }
 
+static __device__ __forceinline__ bool
+maskOpenAt(auxtex::AuxTex maskTex, float maskThreshold,
+           int k, int width, int height, Axis axis)
+{
+    if (maskTex.tex == 0) return true;
+    int nx, ny;
+    lineOrderToXY(k, width, height, axis, nx, ny);
+    return auxtex::auxMaskValue(auxtex::auxSample(maskTex, nx, ny, width, height))
+           > maskThreshold;
+}
+
 __global__ void regionKernel(
     int width, int height, Axis axis,
     auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
@@ -172,7 +183,7 @@ template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void ingestKernel(
     cudaSurfaceObject_t inSurf, int width, int height, Axis axis,
     Channel criterion, int keptThreshInt, bool wantFwd, bool wantBack,
-    const uint8_t* __restrict__ region, RegionMode mode,
+    const uint8_t* __restrict__ region, bool confine,
 
     bool inlineRegion,
     auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
@@ -216,8 +227,7 @@ __global__ void ingestKernel(
         bool backHead = (pos == (L - 1));
         if (region != nullptr)
         {
-            const uint8_t bar =
-                (uint8_t)(R_DEPTH | (mode == RegionMode::Confine ? R_MASK : 0u));
+            const uint8_t bar = (uint8_t)(R_DEPTH | (confine ? R_MASK : 0u));
             if (pos > 0       && (((region[k - 1] ^ r) & bar) != 0u)) fwdHead  = true;
             if (pos < (L - 1) && (((region[k + 1] ^ r) & bar) != 0u)) backHead = true;
         }
@@ -228,10 +238,16 @@ __global__ void ingestKernel(
             span[k] = packElem<E>(head, head, (uint32_t)pos);
         }
 
-        if (region != nullptr && mode == RegionMode::Bleed && (r & R_MASK) != 0)
+        if (!confine && (r & R_MASK) != 0)
         {
-            if (pos > 0       && (region[k - 1] & R_MASK) == 0) fwdHead  = true;
-            if (pos < (L - 1) && (region[k + 1] & R_MASK) == 0) backHead = true;
+            if (wantFwd && pos > 0 && !(region != nullptr
+                    ? (region[k - 1] & R_MASK) != 0
+                    : maskOpenAt(maskTex, maskThreshold, k - 1, width, height, axis)))
+                fwdHead = true;
+            if (wantBack && pos < (L - 1) && !(region != nullptr
+                    ? (region[k + 1] & R_MASK) != 0
+                    : maskOpenAt(maskTex, maskThreshold, k + 1, width, height, axis)))
+                backHead = true;
         }
 
         if (wantFwd)  scan[k]     = packElem<E>(fwdHead,  survive, (uint32_t)pos);
@@ -244,14 +260,14 @@ __global__ void writeKernel(
     const E* __restrict__ scanFwd, const E* __restrict__ scanBack,
     Order order, bool haveSecondary, bool fade, float fadeAmount, float stretchLength,
     int width, int height, Axis axis,
-    cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region, RegionMode mode,
+    cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region, bool confine,
     const E* __restrict__ span, cudaSurfaceObject_t outSurf)
 {
     int N = width * height;
     int L = (axis == Axis::Horizontal) ? width : height;
     const bool asc = (order == Order::Ascending);
-    const bool passOutside = (mode == RegionMode::Confine);
-    const bool noEdgeHold  = (mode == RegionMode::Bleed);
+    const bool passOutside = confine;
+    const bool noEdgeHold  = !confine;
     for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
     {
         int x, y;
@@ -458,7 +474,7 @@ static cudaError_t runStages(
     ingestKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
         inSurf, W, H, p.axis,
         p.criterion, keptThreshInt, runFwd, runBack,
-        regionPtr, p.region, inlineRegion,
+        regionPtr, p.confine, inlineRegion,
         p.depthTex, p.depthCompare, p.depthChannel,
         p.depthValue, p.depthTol, p.depthMin, p.depthMax,
         p.maskTex, p.maskThreshold,
@@ -498,7 +514,7 @@ static cudaError_t runStages(
     writeKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
         scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount, p.stretchLength,
         W, H, p.axis,
-        inSurf, writeRegion, p.region, spanPtr, outSurf);
+        inSurf, writeRegion, p.confine, spanPtr, outSurf);
     PS_CUDA_CHECK_LAUNCH(outError);
 
     return cudaSuccess;
@@ -563,8 +579,7 @@ cudaError_t PixelStretcher::process(
     const bool maskActive   = (p.maskTex.tex  != 0);
     const bool regionActive = depthActive || maskActive;
 
-    const bool needRegionPass =
-        regionActive && (depthActive || p.region != RegionMode::HoldEdge);
+    const bool needRegionPass = regionActive && (depthActive || p.confine);
     const bool inlineRegion   = regionActive && !needRegionPass;
 
     const uint8_t* regionPtr = nullptr;

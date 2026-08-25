@@ -45,7 +45,7 @@ int main()
     p.fmt={pixio::Prec::U8,pixio::Sem::RGBA,4,4};
     p.criterion=Channel::Luminance; p.threshold=0.6f; p.stretchLength=1.f;
     p.fade=true; p.fadeAmount=1.f;
-    p.region=RegionMode::Bleed;
+    p.confine=false;
     p.maskTex.tex=tM; p.maskTex.width=W; p.maskTex.height=H;
     p.maskTex.nch=1; p.maskTex.sem=auxtex::AuxSemantic::Mono; p.maskThreshold=0.5f;
     const char* err=nullptr;
