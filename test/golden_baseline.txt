@@ -1,0 +1,55 @@
+crit=Lum axis=0 order=0                              fdf56c76ed0e96c3
+crit=Lum axis=0 order=1                              a5af9e12183d9dbf
+crit=Lum axis=1 order=0                              b7472cb8bf11eae7
+crit=Lum axis=1 order=1                              7cd3ba0b4e7e9464
+crit=Hue axis=0 order=0                              1e09c807c8a95e42
+crit=Hue axis=0 order=1                              f69902450dea6739
+crit=Hue axis=1 order=0                              09ac3d1667eb3216
+crit=Hue axis=1 order=1                              520903de011a74c6
+crit=Sat axis=0 order=0                              43dfd90e4edbc33d
+crit=Sat axis=0 order=1                              aa8bca0d23ade66c
+crit=Sat axis=1 order=0                              233f78f79ab27200
+crit=Sat axis=1 order=1                              046f43751af5fb34
+crit=Val axis=0 order=0                              ec2b83a54f7f693d
+crit=Val axis=0 order=1                              f0d26d8d7d3330bb
+crit=Val axis=1 order=0                              acaf0a9a065295fe
+crit=Val axis=1 order=1                              9182e34959720537
+crit=Red axis=0 order=0                              0d9612c4adf44ea2
+crit=Red axis=0 order=1                              97474aa0530ff723
+crit=Red axis=1 order=0                              4ef806f841d3b5b0
+crit=Red axis=1 order=1                              78cd0bb6bd85dd6d
+crit=Grn axis=0 order=0                              f790054b10f867dc
+crit=Grn axis=0 order=1                              57720697ade47a07
+crit=Grn axis=1 order=0                              9323dca2fda03b7f
+crit=Grn axis=1 order=1                              5f96ac49f802be61
+crit=Blu axis=0 order=0                              2fdeae3c97f6f9a0
+crit=Blu axis=0 order=1                              3c68610eb7e37ced
+crit=Blu axis=1 order=0                              5539436fd0489a97
+crit=Blu axis=1 order=1                              0c20bf2ac8d13ceb
+crit=Alp axis=0 order=0                              a46af13fbeb6e2ca
+crit=Alp axis=0 order=1                              ae7725b187782cf5
+crit=Alp axis=1 order=0                              be77f7ccd9064d0e
+crit=Alp axis=1 order=1                              a7d7d3280f31faa3
+threshold=0.00                                       910c7944efc8f933
+threshold=0.15                                       33b3374254cf85c6
+threshold=0.50                                       fdf56c76ed0e96c3
+threshold=0.77                                       496a767deb2f0c7f
+threshold=0.99                                       88234fdcb6911f30
+threshold=1.00                                       4c1f0bd9e4742e0c
+stretchLength=0.00                                   3cb0e1777ca1ae68
+stretchLength=0.30                                   70d30a3e7658c148
+stretchLength=0.75                                   e9693b156c574c35
+stretchLength=1.00                                   fdf56c76ed0e96c3
+fade amount=0.00                                     fdf56c76ed0e96c3
+fade amount=0.30                                     02ffd171fbbe4324
+fade amount=0.75                                     eb35cb23ea215133
+fade amount=1.00                                     30963b682af58a25
+fade 0.60 + stretchLength 0.45                       732c84d7e5511d11
+fade + stretchLength descending                      62732d3fff79ef03
+mask confine=0                                       8ffb48a65fb4370f
+depth range confine=0                                873923494b0a543f
+depth+mask+fade confine=0                            d6a2224ed6719f07
+mask confine=1                                       0fa636badc580bcd
+depth range confine=1                                873923494b0a543f
+depth+mask+fade confine=1                            1c619fe47d565be0
+bgra vertical desc fade                              4eca9359fa81a2ab

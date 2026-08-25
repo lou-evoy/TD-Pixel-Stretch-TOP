@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-static const char* kVersion = "3.1.2";
+static const char* kVersion = "2.0.0";
 
 extern "C"
 {
@@ -29,8 +29,8 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
     info->customOPInfo.minInputs = 1;
     info->customOPInfo.maxInputs = 1;
 
-    info->customOPInfo.majorVersion = 3;
-    info->customOPInfo.minorVersion = 1;
+    info->customOPInfo.majorVersion = 2;
+    info->customOPInfo.minorVersion = 0;
 }
 
 DLLEXPORT TOP_CPlusPlusBase*
