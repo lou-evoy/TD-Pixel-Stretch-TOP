@@ -36,6 +36,7 @@ private:
     cudaSurfaceObject_t myOutputSurface;
     auxsrc::AuxSource   myDepthSrc;
     auxsrc::AuxSource   myMaskSrc;
+    auxsrc::AuxSource   myDriverSrc;
 
     pixelstretch::PixelStretcher  myStretcher;
 

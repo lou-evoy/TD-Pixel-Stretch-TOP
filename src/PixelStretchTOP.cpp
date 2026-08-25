@@ -156,6 +156,7 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     if (depthWanted) myDepthSrc.requestPar(inputs, "Depthtop", myStream);
     else             myDepthSrc.forget();
     myMaskSrc.requestPar(inputs, "Masktop", myStream);
+    myDriverSrc.requestPar(inputs, "Drivertop", myStream);
 
     const OP_CUDAArrayInfo* outputArrayInfo = output->createCUDAArray(info, nullptr);
     if (!outputArrayInfo)
@@ -190,6 +191,7 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         p.depthMax = std::max(lo, hi);
     }
     p.maskThreshold = (float)std::clamp(inputs->getParDouble("Maskthreshold"), 0.0, 1.0);
+    p.driverMix     = (float)std::clamp(inputs->getParDouble("Drivermix"), 0.0, 1.0);
     p.confine       = inputs->getParInt("Confine") != 0;
 
     if (!myContext->beginCUDAOperations(nullptr))
@@ -211,6 +213,7 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     const auxsrc::AuxStatus depthSt = myDepthSrc.resolve(p.depthTex);
     const auxsrc::AuxStatus maskSt  = myMaskSrc.resolve(p.maskTex);
+    const auxsrc::AuxStatus drvSt   = myDriverSrc.resolve(p.driverTex);
     if      (depthSt == auxsrc::AuxStatus::BadFormat)
         myError = "Depth TOP: unsupported pixel format (RGB10A2 / RGB11Float). "
                   "Any Mono/RG/RGBA TOP in 8-bit, 16-bit or float works.";
@@ -222,6 +225,12 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
                   "Any Mono/RG/RGBA TOP in 8-bit, 16-bit or float works.";
     else if (maskSt == auxsrc::AuxStatus::NotMapped)
         myError = "Mask TOP: TouchDesigner did not map this texture into CUDA. "
+                  "Put a Null TOP between it and this node.";
+    else if (drvSt == auxsrc::AuxStatus::BadFormat)
+        myError = "Driver TOP: unsupported pixel format (RGB10A2 / RGB11Float). "
+                  "Any Mono/RG/RGBA TOP in 8-bit, 16-bit or float works.";
+    else if (drvSt == auxsrc::AuxStatus::NotMapped)
+        myError = "Driver TOP: TouchDesigner did not map this texture into CUDA. "
                   "Put a Null TOP between it and this node.";
 
     cudaGetLastError();
@@ -255,7 +264,7 @@ PixelStretchTOP::inputConnectorLabel(int index, OP_InputLabel* inputLabel, void*
 int32_t
 PixelStretchTOP::getNumInfoCHOPChans(void*)
 {
-    return 2;
+    return 3;
 }
 
 void
@@ -266,10 +275,15 @@ PixelStretchTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
         chan->name->setString("depth_top_path");
         chan->value = (float)(int32_t)myDepthSrc.path();
     }
-    else
+    else if (index == 1)
     {
         chan->name->setString("mask_top_path");
         chan->value = (float)(int32_t)myMaskSrc.path();
+    }
+    else
+    {
+        chan->name->setString("driver_top_path");
+        chan->value = (float)(int32_t)myDriverSrc.path();
     }
 }
 
@@ -457,6 +471,26 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
     }
 
     {
+    const char* driverPage = "Driver";
+    {
+        OP_StringParameter sp("Drivertop");
+        sp.label = "Driver TOP";
+        sp.page  = driverPage;
+        OP_ParAppendResult r3 = manager->appendTOP(sp);
+        assert(r3 == OP_ParAppendResult::Success);
+    }
+    {
+        OP_NumericParameter np("Drivermix");
+        np.label = "Driver Mix";
+        np.page  = driverPage;
+        np.defaultValues[0] = 1.0;
+        np.minValues[0] = 0.0;  np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0; np.maxSliders[0] = 1.0;
+        np.clampMins[0] = true; np.clampMaxes[0] = true;
+        OP_ParAppendResult res = manager->appendFloat(np);
+        assert(res == OP_ParAppendResult::Success);
+    }
+
         OP_StringParameter sp("Version");
         sp.label = "Version";
         sp.page  = "Version";

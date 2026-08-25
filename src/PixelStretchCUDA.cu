@@ -168,10 +168,16 @@ __global__ void regionKernel(
 }
 
 template <pixio::Prec PREC, pixio::Sem SEM, typename PX>
-static __device__ __forceinline__ bool
-clearsThresholdFor(PX w, Channel criterion, int keptThreshInt)
+static __device__ __forceinline__ float
+critValue(PX w, Channel criterion)
 {
-    float crit = channelValue(pixio::decode<PREC, SEM, PX>(w), criterion);
+    return channelValue(pixio::decode<PREC, SEM, PX>(w), criterion);
+}
+
+template <pixio::Prec PREC>
+static __device__ __forceinline__ bool
+clearsThresholdValue(float crit, int keptThreshInt)
+{
     int critByte = (int)(fminf(fmaxf(crit, 0.0f), 1.0f) * 255.0f + 0.5f);
     if constexpr (PREC == pixio::Prec::U8)
         return (critByte > keptThreshInt);
@@ -187,6 +193,7 @@ __global__ void ingestKernel(
     auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
     float depthValue, float depthTol, float depthMin, float depthMax,
     auxtex::AuxTex maskTex, float maskThreshold,
+    auxtex::AuxTex driverTex, float driverMix,
     uint8_t* __restrict__ regionOut,
     E* __restrict__ span, bool spanAsc,
     E* __restrict__ scan, E* __restrict__ scanBack)
@@ -198,10 +205,25 @@ __global__ void ingestKernel(
         int x, y;
         lineOrderToXY(k, width, height, axis, x, y);
 
-        const PX w = pixio::readPixel<PX>(inSurf, x, y);
-
-        const bool clearsThreshold =
-            clearsThresholdFor<PREC, SEM, PX>(w, criterion, keptThreshInt);
+        const bool driver = (driverTex.tex != 0);
+        float crit;
+        if (driver && driverMix >= 1.0f)
+        {
+            crit = fminf(fmaxf(channelValue(
+                auxtex::auxSample(driverTex, x, y, width, height), criterion), 0.0f), 1.0f);
+        }
+        else
+        {
+            crit = critValue<PREC, SEM, PX>(
+                pixio::readPixel<PX>(inSurf, x, y), criterion);
+            if (driver)
+            {
+                const float dv = fminf(fmaxf(channelValue(
+                    auxtex::auxSample(driverTex, x, y, width, height), criterion), 0.0f), 1.0f);
+                crit = crit + (dv - crit) * driverMix;
+            }
+        }
+        const bool clearsThreshold = clearsThresholdValue<PREC>(crit, keptThreshInt);
         int pos = k - (k / L) * L;
 
         uint8_t r;
@@ -471,6 +493,7 @@ static cudaError_t runStages(
         p.depthTex, p.depthCompare, p.depthChannel,
         p.depthValue, p.depthTol, p.depthMin, p.depthMax,
         p.maskTex, p.maskThreshold,
+        p.driverTex, p.driverMix,
         regionOut,
         spanPtr, asc,
         scan, scanBack);
