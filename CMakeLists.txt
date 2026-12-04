@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 project(PixelStretchTOP LANGUAGES CXX CUDA)
 
 set(TD_SDK_DIR
-    "C:/Program Files/Derivative/TouchDesigner.2025.33070/Samples/CPlusPlus/CudaTOP"
+    "C:/Program Files/Derivative/TouchDesigner.2025.33500/Samples/CPlusPlus/CudaTOP"
     CACHE PATH "Folder containing TOP_CPlusPlusBase.h and CPlusPlus_Common.h")
 
 option(PS_ALLOW_UNSUPPORTED_COMPILER "Pass -allow-unsupported-compiler to nvcc" ON)

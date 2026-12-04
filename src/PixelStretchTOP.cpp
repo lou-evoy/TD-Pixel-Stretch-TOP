@@ -17,6 +17,7 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
         return;
 
     info->executeMode = TOP_ExecuteMode::CUDA;
+    info->customOPInfo.supportedOS = OP_OperatingSystemFlagBits::Windows;
 
     info->customOPInfo.opType->setString("Pixelstretch");
     info->customOPInfo.opLabel->setString("Pixel Stretch");

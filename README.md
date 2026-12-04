@@ -45,7 +45,7 @@ The compiled plugin isn't distributed here — precompiled builds are available 
 
 ## Build it yourself
 
-**Requirements:** TouchDesigner 2025.33070 or newer (requires `OP_CommonAPIVersion` 2 — will not load in 2025.32xxx), CUDA Toolkit 12.8+, Visual Studio 2022/2026 (Desktop development with C++), CMake 3.24+, and an NVIDIA GPU (Turing / RTX 20 or newer).
+**Requirements:** TouchDesigner 2025.33230 or newer (built against the 2025.33500 SDK, `OP_CommonAPIVersion` 3 — will not load in 2025.33070 or older), CUDA Toolkit 12.8+, Visual Studio 2022/2026 (Desktop development with C++), CMake 3.24+, and an NVIDIA GPU (Turing / RTX 20 or newer).
 
 The TD C++ SDK headers (`TOP_CPlusPlusBase.h`, `CPlusPlus_Common.h`) aren't in this repo — they ship with TouchDesigner at `<TD install>/Samples/CPlusPlus/CudaTOP`. Point `-DTD_SDK_DIR` there if your install isn't the default below.
 
@@ -53,7 +53,7 @@ Run from the **x64 Native Tools Command Prompt for VS** (a normal shell won't ha
 
 ```bat
 cmake -S . -B build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release ^
-      -DTD_SDK_DIR="C:/Program Files/Derivative/TouchDesigner.2025.33070/Samples/CPlusPlus/CudaTOP"
+      -DTD_SDK_DIR="C:/Program Files/Derivative/TouchDesigner.2025.33500/Samples/CPlusPlus/CudaTOP"
 cmake --build build
 ```
 
