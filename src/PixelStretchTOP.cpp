@@ -178,6 +178,9 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     p.fadeAmount = (float)std::clamp(inputs->getParDouble("Fadeamount"), 0.0, 1.0);
     p.bypass     = inputs->getParInt("Bypass") != 0;
 
+    p.compositeOp  = (comp::Op)std::clamp(inputs->getParInt("Compop"), 0, (int)comp::Op::Checker);
+    p.compositeMix = (float)std::clamp(inputs->getParDouble("Compmix"), 0.0, 1.0);
+
     p.depthCompare = depthCmp;
     p.depthChannel = (pixelstretch::Channel)     std::clamp(inputs->getParInt("Depthchannel"), 0, 7);
     // Not clamped to 0..1: a float depth map may carry metres or disparity.
@@ -485,6 +488,26 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         np.page  = driverPage;
         np.defaultValues[0] = 1.0;
         np.minValues[0] = 0.0;  np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0; np.maxSliders[0] = 1.0;
+        np.clampMins[0] = true; np.clampMaxes[0] = true;
+        OP_ParAppendResult res = manager->appendFloat(np);
+        assert(res == OP_ParAppendResult::Success);
+    }
+
+    const char* compPage = "Composite";
+    {
+        OP_StringParameter sp("Compop");
+        sp.label = "Operation";
+        sp.page  = compPage;
+        sp.defaultValue = "Over";
+        OP_ParAppendResult res = manager->appendMenu(sp, comp::kNumOps, comp::kNames, comp::kLabels);
+        assert(res == OP_ParAppendResult::Success);
+    }
+    {
+        OP_NumericParameter np("Compmix");
+        np.label = "Mix";
+        np.page  = compPage;
+        np.defaultValues[0] = 1.0;
         np.minSliders[0] = 0.0; np.maxSliders[0] = 1.0;
         np.clampMins[0] = true; np.clampMaxes[0] = true;
         OP_ParAppendResult res = manager->appendFloat(np);

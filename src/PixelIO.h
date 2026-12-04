@@ -260,6 +260,63 @@ scaleColour(W w, float bright)
     return w;
 }
 
+template <Prec P> __device__ __forceinline__ uint32_t
+floatToRawSat(float v)
+{
+    if constexpr (P == Prec::U8)
+        return (uint32_t)(fminf(fmaxf(v, 0.0f), 1.0f) * 255.0f + 0.5f);
+    else if constexpr (P == Prec::U16)
+        return (uint32_t)(fminf(fmaxf(v, 0.0f), 1.0f) * 65535.0f + 0.5f);
+    else if constexpr (P == Prec::F16)
+    {
+        __half h = __float2half(v);
+        unsigned short u;
+        memcpy(&u, &h, sizeof(u));
+        return (uint32_t)u;
+    }
+    else
+        return __float_as_uint(v);
+}
+
+template <Prec P, Sem S, typename W> __device__ __forceinline__ W
+encode(float4 c)
+{
+    W w = zeroWord<W>();
+    if constexpr (S == Sem::Mono)
+    {
+        setRawChan<P, W>(w, 0, floatToRawSat<P>(c.x));
+    }
+    else if constexpr (S == Sem::Alpha)
+    {
+        setRawChan<P, W>(w, 0, floatToRawSat<P>(c.w));
+    }
+    else if constexpr (S == Sem::MonoAlpha)
+    {
+        setRawChan<P, W>(w, 0, floatToRawSat<P>(c.x));
+        setRawChan<P, W>(w, 1, floatToRawSat<P>(c.w));
+    }
+    else if constexpr (S == Sem::RG)
+    {
+        setRawChan<P, W>(w, 0, floatToRawSat<P>(c.x));
+        setRawChan<P, W>(w, 1, floatToRawSat<P>(c.y));
+    }
+    else if constexpr (S == Sem::BGRA)
+    {
+        setRawChan<P, W>(w, 0, floatToRawSat<P>(c.z));
+        setRawChan<P, W>(w, 1, floatToRawSat<P>(c.y));
+        setRawChan<P, W>(w, 2, floatToRawSat<P>(c.x));
+        setRawChan<P, W>(w, 3, floatToRawSat<P>(c.w));
+    }
+    else
+    {
+        setRawChan<P, W>(w, 0, floatToRawSat<P>(c.x));
+        setRawChan<P, W>(w, 1, floatToRawSat<P>(c.y));
+        setRawChan<P, W>(w, 2, floatToRawSat<P>(c.z));
+        setRawChan<P, W>(w, 3, floatToRawSat<P>(c.w));
+    }
+    return w;
+}
+
 #endif
 
 PIXIO_HD constexpr int32_t

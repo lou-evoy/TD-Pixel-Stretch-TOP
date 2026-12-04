@@ -4,6 +4,7 @@
 #include "cuda_runtime.h"
 #include "AuxInput.h"
 #include "PixelIO.h"
+#include "Composite.h"
 #include <cstdint>
 
 namespace pixelstretch {
@@ -72,6 +73,9 @@ struct Params
     pixio::Format fmt;
 
     bool     bypass    = false;
+
+    comp::Op compositeOp  = comp::Op::Off;
+    float    compositeMix = 1.0f;
 };
 
 class PixelStretcher
