@@ -5,6 +5,7 @@
 
 #include "Layout.h"
 #include "CPlusPlus_Common.h"
+#include "TOP_CPlusPlusBase.h"
 
 #include <algorithm>
 #include <cassert>
@@ -29,9 +30,10 @@ inline void appendDirectionMenu(OP_ParameterManager* manager, const char* page, 
     appendOk(manager->appendMenu(sp, kNumDirections, kDirNames, kDirLabels));
 }
 
-inline void appendLinesPage(OP_ParameterManager* manager)
+// The line controls sit on the node's main page, below everything else; the ones the chosen
+// direction does not use are greyed out by setEnableStates().
+inline void appendLinePars(OP_ParameterManager* manager, const char* page)
 {
-    const char* page = "Lines";
     {
         OP_NumericParameter np("Lineangle");
         np.label = "Angle";
@@ -135,6 +137,41 @@ inline void appendLinesPage(OP_ParameterManager* manager)
         np.minSliders[0] = 0.0; np.maxSliders[0] = 360.0;
         appendOk(manager->appendFloat(np));
     }
+}
+
+// Greys out what the chosen direction does not use. Call from setParameterEnableStates(),
+// the SDK's replacement for enablePar().
+inline void setEnableStates(const OP_Inputs* inputs, OP_ParEnableState* state)
+{
+    const auto dir = (Direction)std::clamp(inputs->getParInt("Axis"), 0, kNumDirections - 1);
+    const bool tabled = dir != Direction::Horizontal && dir != Direction::Vertical;
+    const bool round  = dir == Direction::Radial || dir == Direction::Circular
+                     || dir == Direction::Spiral || dir == Direction::Dome;
+    const bool dome   = dir == Direction::Dome;
+    state->setEnableState("Lineangle",   dir == Direction::Angle);
+    state->setEnableState("Linecenter",  round);
+    state->setEnableState("Linestart",   round);
+    state->setEnableState("Linewidth",   tabled);
+    state->setEnableState("Spiralpitch", dir == Direction::Spiral);
+    state->setEnableState("Domeradius",  dome);
+    state->setEnableState("Domefov",     dome);
+    state->setEnableState("Domelines",   dome);
+    state->setEnableState("Poletilt",    dome);
+    state->setEnableState("Poledir",     dome);
+}
+
+// The Depth page, shared by both nodes: Off 0, Less 1, Greater 2, Equal 3, Range 4.
+inline void setDepthEnableStates(const OP_Inputs* inputs, OP_ParEnableState* state)
+{
+    const int  cmp = std::clamp(inputs->getParInt("Depthcompare"), 0, 4);
+    const bool on  = cmp != 0;
+    state->setEnableState("Depthchannel",   on);
+    state->setEnableState("Depthunits",     on);
+    state->setEnableState("Depthrawrange",  on && inputs->getParInt("Depthunits") == 2);
+    state->setEnableState("Depthinvert",    on);
+    state->setEnableState("Depthvalue",     cmp >= 1 && cmp <= 3);
+    state->setEnableState("Depthtolerance", cmp == 3);
+    state->setEnableState("Depthrange",     cmp == 4);
 }
 
 // width / height are filled in later from the input.

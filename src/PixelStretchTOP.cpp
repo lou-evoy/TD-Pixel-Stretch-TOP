@@ -196,6 +196,12 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     p.driverMix     = (float)std::clamp(inputs->getParDouble("Drivermix"), 0.0, 1.0);
     p.confine       = inputs->getParInt("Confine") != 0;
 
+    // Every parameter read happens before beginCUDAOperations(): TouchDesigner refuses them after.
+    const auto  depthUnits   = (depthmap::Units)std::clamp(inputs->getParInt("Depthunits"), 0, 2);
+    const bool  depthInvert  = inputs->getParInt("Depthinvert") != 0;
+    const float depthRawNear = (float)inputs->getParDouble("Depthrawrange", 0);
+    const float depthRawFar  = (float)inputs->getParDouble("Depthrawrange", 1);
+
     if (!myContext->beginCUDAOperations(nullptr))
     {
         myError = "beginCUDAOperations() failed.";
@@ -239,19 +245,24 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     const char* algoError = nullptr;
     {
-        const auto units  = (depthmap::Units)std::clamp(inputs->getParInt("Depthunits"), 0, 2);
-        const bool invert = inputs->getParInt("Depthinvert") != 0;
-        const float rawNear = (float)inputs->getParDouble("Depthrawrange", 0);
-        const float rawFar  = (float)inputs->getParDouble("Depthrawrange", 1);
+        const auto  units   = depthUnits;
+        const bool  invert  = depthInvert;
+        const float rawNear = depthRawNear;
+        const float rawFar  = depthRawFar;
         const bool isFloat  = p.depthTex.tex != 0 && p.depthTex.isFloat != 0;
+        // A different depth source shows up as a different size or format. No per-cook string
+        // read: getParString() costs around 0.7 ms.
+        const int64_t sig = p.depthTex.tex
+            ? (((int64_t)p.depthTex.width << 34) | ((int64_t)p.depthTex.height << 4)
+               | ((int64_t)p.depthTex.nch << 1) | (int64_t)p.depthTex.isFloat)
+            : 0;
 
         float lo, hi;
         const bool fresh = myDepthProbe.poll(lo, hi);
-        const char* depthTop = inputs->getParString("Depthtop");
-        if (myDepthTop != (depthTop ? depthTop : "") || (int32_t)units != myDepthUnits)
+        if (sig != myDepthSig || (int32_t)units != myDepthUnits)
         {
             myDepthMapper.reset();
-            myDepthTop   = depthTop ? depthTop : "";
+            myDepthSig   = sig;
             myDepthUnits = (int32_t)units;
         }
         else if (fresh)
@@ -330,6 +341,15 @@ PixelStretchTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
         chan->name->setString("depth_far");
         chan->value = myDepthFar;
     }
+}
+
+void
+PixelStretchTOP::setParameterEnableStates(const OP_Inputs* inputs, OP_ParEnableState* state, void*)
+{
+    if (!inputs || !state) return;
+    layout::setEnableStates(inputs, state);
+    layout::setDepthEnableStates(inputs, state);
+    state->setEnableState("Fadeamount", inputs->getParInt("Fade") != 0);
 }
 
 void
@@ -416,7 +436,7 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
 
     const char* chanNames[] = { "Luminance", "Hue", "Saturation", "Value",
                                 "Red", "Green", "Blue", "Alpha" };
-    layout::appendLinesPage(manager);
+    layout::appendLinePars(manager, page);
 
     const char* depthPage = "Depth";
     {
@@ -547,7 +567,6 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         assert(res == OP_ParAppendResult::Success);
     }
 
-    {
     const char* driverPage = "Driver";
     {
         OP_StringParameter sp("Drivertop");
@@ -588,11 +607,4 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         assert(res == OP_ParAppendResult::Success);
     }
 
-        OP_StringParameter sp("Version");
-        sp.label = "Version";
-        sp.page  = "Version";
-        sp.defaultValue = kVersion;
-        OP_ParAppendResult res = manager->appendString(sp);
-        assert(res == OP_ParAppendResult::Success);
-    }
 }

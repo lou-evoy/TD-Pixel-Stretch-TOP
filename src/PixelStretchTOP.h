@@ -27,6 +27,8 @@ public:
                                        void* reserved1) override;
 
     virtual void    setupParameters(OP_ParameterManager* manager, void* reserved1) override;
+    virtual void    setParameterEnableStates(const OP_Inputs* inputs, OP_ParEnableState* state,
+                                             void* reserved1) override;
 
 private:
     const OP_NodeInfo*  myNodeInfo;
@@ -43,7 +45,7 @@ private:
 
     depthmap::RangeProbe    myDepthProbe;
     depthmap::Mapper        myDepthMapper;
-    std::string             myDepthTop;
+    int64_t                 myDepthSig = -1;
     int32_t                 myDepthUnits = -1;
     float                   myDepthNear  = 0.0f;
     float                   myDepthFar   = 1.0f;
