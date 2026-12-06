@@ -130,7 +130,7 @@ int main()
     bool everyOpRuns = true;
     for (int i = 0; i < comp::kNumOps; ++i)
         if (!run((comp::Op)i, 1.0f, false)) { everyOpRuns = false; break; }
-    check(everyOpRuns, "all 26 operations run without error");
+    check(everyOpRuns, "every operation runs without error");
 
     printf("\n%s (%d failure%s)\n", failures ? "COMPOSITE IS BROKEN" : "COMPOSITE SOUND",
            failures, failures == 1 ? "" : "s");

@@ -134,6 +134,9 @@ const Expect kExpected[] = {
     { "Depthtop",       "TOP",    "Depth" },
     { "Depthcompare",   "menu",   "Depth" },
     { "Depthchannel",   "menu",   "Depth" },
+    { "Depthunits",     "menu",   "Depth" },
+    { "Depthrawrange",  "float",  "Depth" },
+    { "Depthinvert",    "toggle", "Depth" },
     { "Depthvalue",     "float",  "Depth" },
     { "Depthtolerance", "float",  "Depth" },
     { "Depthrange",     "float",  "Depth" },
@@ -222,8 +225,8 @@ int main()
 
     struct { const char* name; int n; } kMenuSizes[] = {
         { "Axis", 2 }, { "Order", 2 }, { "Threshcrit", 8 },
-        { "Depthcompare", 5 }, { "Depthchannel", 8 },
-        { "Compop", 26 },
+        { "Depthcompare", 5 }, { "Depthchannel", 8 }, { "Depthunits", 3 },
+        { "Compop", comp::kNumOps },
     };
     bool sizesOk = true;
     for (const auto& want : kMenuSizes)

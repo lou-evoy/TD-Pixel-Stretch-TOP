@@ -105,11 +105,11 @@ static __device__ __forceinline__ float channelValue(float4 c, Channel chan)
 }
 
 static __device__ __forceinline__ bool depthPasses(
-    const auxtex::AuxTex& t, DepthCompare cmp, Channel chan,
+    const auxtex::AuxTex& t, DepthCompare cmp, Channel chan, const depthmap::DepthMap& dm,
     float value, float tol, float lo, float hi, int x, int y, int W, int H)
 {
     if (t.tex == 0 || cmp == DepthCompare::Off) return true;
-    float d = channelValue(auxtex::auxSample(t, x, y, W, H), chan);
+    float d = depthmap::apply(dm, channelValue(auxtex::auxSample(t, x, y, W, H), chan));
     switch (cmp)
     {
         case DepthCompare::Less:    return d <  value;
@@ -124,13 +124,13 @@ static constexpr uint8_t R_DEPTH = 1u;
 static constexpr uint8_t R_MASK  = 2u;
 
 static __device__ __forceinline__ uint8_t
-regionBits(auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
+regionBits(auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan, depthmap::DepthMap depthMap,
            float depthValue, float depthTol, float depthMin, float depthMax,
            auxtex::AuxTex maskTex, float maskThreshold,
            int x, int y, int W, int H)
 {
     uint8_t r = 0;
-    if (depthPasses(depthTex, depthCmp, depthChan,
+    if (depthPasses(depthTex, depthCmp, depthChan, depthMap,
                     depthValue, depthTol, depthMin, depthMax, x, y, W, H))
         r |= R_DEPTH;
     if (maskTex.tex == 0 ||
@@ -152,7 +152,7 @@ maskOpenAt(auxtex::AuxTex maskTex, float maskThreshold,
 
 __global__ void regionKernel(
     int width, int height, Axis axis,
-    auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
+    auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan, depthmap::DepthMap depthMap,
     float depthValue, float depthTol, float depthMin, float depthMax,
     auxtex::AuxTex maskTex, float maskThreshold, uint8_t* __restrict__ region)
 {
@@ -161,7 +161,7 @@ __global__ void regionKernel(
     {
         int x, y;
         lineOrderToXY(k, width, height, axis, x, y);
-        region[k] = regionBits(depthTex, depthCmp, depthChan,
+        region[k] = regionBits(depthTex, depthCmp, depthChan, depthMap,
                                depthValue, depthTol, depthMin, depthMax,
                                maskTex, maskThreshold, x, y, width, height);
     }
@@ -190,7 +190,7 @@ __global__ void ingestKernel(
     cudaSurfaceObject_t inSurf, int width, int height, Axis axis,
     Channel criterion, int keptThreshInt, bool wantFwd, bool wantBack,
     const uint8_t* __restrict__ region, bool confine, bool inlineRegion,
-    auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan,
+    auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan, depthmap::DepthMap depthMap,
     float depthValue, float depthTol, float depthMin, float depthMax,
     auxtex::AuxTex maskTex, float maskThreshold,
     auxtex::AuxTex driverTex, float driverMix,
@@ -229,7 +229,7 @@ __global__ void ingestKernel(
         uint8_t r;
         if (inlineRegion)
         {
-            r = regionBits(depthTex, depthCmp, depthChan,
+            r = regionBits(depthTex, depthCmp, depthChan, depthMap,
                            depthValue, depthTol, depthMin, depthMax,
                            maskTex, maskThreshold, x, y, width, height);
             if (regionOut) regionOut[k] = r;
@@ -370,7 +370,7 @@ __global__ void writeKernel(
         {
             const float4 fxc = pixio::decode<PREC, SEM, PX>(out);
             const float4 ogc = pixio::decode<PREC, SEM, PX>(pixio::readPixel<PX>(inSurf, x, y));
-            float4 c = comp::blend(op, fxc, ogc, x, y);
+            float4 c = comp::blend(op, fxc, ogc);
             c.x = ogc.x + (c.x - ogc.x) * mix;
             c.y = ogc.y + (c.y - ogc.y) * mix;
             c.z = ogc.z + (c.z - ogc.z) * mix;
@@ -503,7 +503,7 @@ static cudaError_t runStages(
         inSurf, W, H, p.axis,
         p.criterion, keptThreshInt, runFwd, runBack,
         regionPtr, p.confine, inlineRegion,
-        p.depthTex, p.depthCompare, p.depthChannel,
+        p.depthTex, p.depthCompare, p.depthChannel, p.depthMap,
         p.depthValue, p.depthTol, p.depthMin, p.depthMax,
         p.maskTex, p.maskThreshold,
         p.driverTex, p.driverMix,
@@ -616,7 +616,7 @@ cudaError_t PixelStretcher::process(
     {
         regionKernel<<<grid, BS, 0, stream>>>(
             W, H, p.axis,
-            p.depthTex, p.depthCompare, p.depthChannel,
+            p.depthTex, p.depthCompare, p.depthChannel, p.depthMap,
             p.depthValue, p.depthTol, p.depthMin, p.depthMax,
             p.maskTex, p.maskThreshold, myRegion);
         PS_CUDA_CHECK_LAUNCH(outError);

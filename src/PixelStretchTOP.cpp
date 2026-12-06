@@ -179,7 +179,7 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     p.fadeAmount = (float)std::clamp(inputs->getParDouble("Fadeamount"), 0.0, 1.0);
     p.bypass     = inputs->getParInt("Bypass") != 0;
 
-    p.compositeOp  = (comp::Op)std::clamp(inputs->getParInt("Compop"), 0, (int)comp::Op::Checker);
+    p.compositeOp  = (comp::Op)std::clamp(inputs->getParInt("Compop"), 0, comp::kNumOps - 1);
     p.compositeMix = (float)std::clamp(inputs->getParDouble("Compmix"), 0.0, 1.0);
 
     p.depthCompare = depthCmp;
@@ -240,7 +240,40 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     cudaGetLastError();
 
     const char* algoError = nullptr;
+    {
+        const auto units  = (depthmap::Units)std::clamp(inputs->getParInt("Depthunits"), 0, 2);
+        const bool invert = inputs->getParInt("Depthinvert") != 0;
+        const float rawNear = (float)inputs->getParDouble("Depthrawrange", 0);
+        const float rawFar  = (float)inputs->getParDouble("Depthrawrange", 1);
+        const bool isFloat  = p.depthTex.tex != 0 && p.depthTex.isFloat != 0;
+
+        float lo, hi;
+        const bool fresh = myDepthProbe.poll(lo, hi);
+        const char* depthTop = inputs->getParString("Depthtop");
+        if (myDepthTop != (depthTop ? depthTop : "") || (int32_t)units != myDepthUnits)
+        {
+            myDepthMapper.reset();
+            myDepthTop   = depthTop ? depthTop : "";
+            myDepthUnits = (int32_t)units;
+        }
+        else if (fresh)
+        {
+            myDepthMapper.feed(lo, hi);
+        }
+
+        p.depthMap = myDepthMapper.map(units, isFloat, rawNear, rawFar, invert);
+        myDepthNear = -p.depthMap.offset / p.depthMap.scale;
+        myDepthFar  = (1.0f - p.depthMap.offset) / p.depthMap.scale;
+        if (invert) std::swap(myDepthNear, myDepthFar);
+
+        if (depthCmp != pixelstretch::DepthCompare::Off && isFloat
+            && units == depthmap::Units::Auto)
+            p.depthMap.measure = myDepthProbe.begin(myStream);
+    }
+
     myStretcher.process(myInputSurface, myOutputSurface, p, myStream, &algoError);
+    if (p.depthMap.measure)
+        myDepthProbe.end(myStream);
 
     if (algoError && !myError)
         myError = algoError;
@@ -268,7 +301,7 @@ PixelStretchTOP::inputConnectorLabel(int index, OP_InputLabel* inputLabel, void*
 int32_t
 PixelStretchTOP::getNumInfoCHOPChans(void*)
 {
-    return 3;
+    return 5;
 }
 
 void
@@ -284,10 +317,20 @@ PixelStretchTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
         chan->name->setString("mask_top_path");
         chan->value = (float)(int32_t)myMaskSrc.path();
     }
-    else
+    else if (index == 2)
     {
         chan->name->setString("driver_top_path");
         chan->value = (float)(int32_t)myDriverSrc.path();
+    }
+    else if (index == 3)
+    {
+        chan->name->setString("depth_near");
+        chan->value = myDepthNear;
+    }
+    else
+    {
+        chan->name->setString("depth_far");
+        chan->value = myDepthFar;
     }
 }
 
@@ -411,6 +454,42 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         assert(res == OP_ParAppendResult::Success);
     }
     {
+        OP_StringParameter sp("Depthunits");
+        sp.label = "Depth Units";
+        sp.page  = depthPage;
+        sp.defaultValue = "Auto";
+        sp.help  = "How depth values become 0 (near) to 1 (far) before the compare. "
+                   "Auto: 8/16-bit depth is used as is; float depth (metres, disparity) is "
+                   "remapped from its own nearest to farthest value, measured every frame "
+                   "at no extra cost. Already 0-1: used as is. Raw: remapped from the "
+                   "Raw Near / Far values below, in the source's units.";
+        OP_ParAppendResult res = manager->appendMenu(sp, 3, depthmap::kUnitNames, depthmap::kUnitLabels);
+        assert(res == OP_ParAppendResult::Success);
+    }
+    {
+        OP_NumericParameter np("Depthrawrange");
+        np.label = "Raw Near / Far";
+        np.page  = depthPage;
+        np.help  = "Used when Depth Units is Raw: the source values that become 0 and 1.";
+        np.defaultValues[0] = 0.5;  np.defaultValues[1] = 5.0;
+        for (int i = 0; i < 2; ++i)
+        {
+            np.minSliders[i] = 0.0; np.maxSliders[i] = 10.0;
+            np.clampMins[i] = false; np.clampMaxes[i] = false;
+        }
+        OP_ParAppendResult res = manager->appendFloat(np, 2);
+        assert(res == OP_ParAppendResult::Success);
+    }
+    {
+        OP_NumericParameter np("Depthinvert");
+        np.label = "Invert Depth";
+        np.page  = depthPage;
+        np.help  = "Flip the remapped depth so near is 1 and far is 0.";
+        np.defaultValues[0] = 0.0;
+        OP_ParAppendResult res = manager->appendToggle(np);
+        assert(res == OP_ParAppendResult::Success);
+    }
+    {
         OP_NumericParameter np("Depthvalue");
         np.label = "Depth Value";
         np.page  = depthPage;
@@ -435,6 +514,9 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         OP_NumericParameter np("Depthrange");
         np.label = "Depth Range";
         np.page  = depthPage;
+        np.help  = "With Depth Compare on In Range, only pixels whose depth (0 near, 1 far "
+                   "after Depth Units) lies between these two values are affected. The "
+                   "defaults keep the middle half and skip the nearest and farthest quarter.";
         np.defaultValues[0] = 0.25;  np.defaultValues[1] = 0.75;
         for (int i = 0; i < 2; ++i)
         {
@@ -500,7 +582,7 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         OP_StringParameter sp("Compop");
         sp.label = "Operation";
         sp.page  = compPage;
-        sp.defaultValue = "Over";
+        sp.defaultValue = "Off";
         OP_ParAppendResult res = manager->appendMenu(sp, comp::kNumOps, comp::kNames, comp::kLabels);
         assert(res == OP_ParAppendResult::Success);
     }
