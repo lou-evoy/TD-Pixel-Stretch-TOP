@@ -95,7 +95,7 @@ int main()
     { layout::Geometry g; g.dir = layout::Direction::Angle;    g.angle = 33;  cases.push_back({ "Angle 33", g }); }
     { layout::Geometry g; g.dir = layout::Direction::Radial;                  cases.push_back({ "Radial", g }); }
     { layout::Geometry g; g.dir = layout::Direction::Circular; g.start = 45;  cases.push_back({ "Circular", g }); }
-    { layout::Geometry g; g.dir = layout::Direction::Spiral;   g.pitch = 16;  cases.push_back({ "Spiral", g }); }
+    { layout::Geometry g; g.dir = layout::Direction::Dome;     g.tilt = 30; g.start = 100; cases.push_back({ "Dome rings, tilted 30", g }); }
     { layout::Geometry g; g.dir = layout::Direction::Dome;     g.fov = 210; g.tilt = 90; cases.push_back({ "Dome 210, rings tilted 90", g }); }
     { layout::Geometry g; g.dir = layout::Direction::Dome;     g.domeLines = layout::DomeLines::Meridians; cases.push_back({ "Dome meridians", g }); }
 
@@ -124,6 +124,12 @@ int main()
                 const int step = (o == Order::Ascending) ? 1 : -1;
                 int k = (o == Order::Ascending) ? b0 : e0 - 1;
                 bool have = false; uchar4 col = make_uchar4(0, 0, 0, 0);
+                if (s.closed)   // a loop starts with the survivor just before it, round the seam
+                    for (int j = (o == Order::Ascending) ? e0 - 1 : b0; j >= b0 && j < e0; j -= step)
+                    {
+                        const size_t i = (size_t)(xy[j] >> 16) * W + (xy[j] & 0xffff);
+                        if (in[i].w == 255) { have = true; col = in[i]; break; }
+                    }
                 for (; k >= b0 && k < e0; k += step)
                 {
                     const size_t i = (size_t)(xy[k] >> 16) * W + (xy[k] & 0xffff);
@@ -135,6 +141,37 @@ int main()
             snprintf(buf, sizeof(buf), "matches the per-line reference (%s)",
                      o == Order::Ascending ? "ascending" : "descending");
             check(same(out, want), buf);
+        }
+    }
+
+    printf("\nStart Angle on loops\n");
+    for (layout::Geometry g : { [] { layout::Geometry g; g.dir = layout::Direction::Circular; return g; }(),
+                                [] { layout::Geometry g; g.dir = layout::Direction::Dome; g.tilt = 30; return g; }() })
+    {
+        g.width = W; g.height = H;
+        for (bool fade : { false, true })
+        {
+            auto runS = [&](float start) {
+                layout::Geometry h = g; h.start = start;
+                Params p;
+                p.width = W; p.height = H;
+                p.fmt = { pixio::Prec::U8, pixio::Sem::RGBA, 4, 4 };
+                p.criterion = Channel::Alpha; p.threshold = 0.5f;
+                p.stretchLength = fade ? 0.6f : 1.0f; p.fade = fade; p.fadeAmount = 1.0f;
+                p.order = Order::Ascending; p.geom = h;
+                const char* err = nullptr;
+                st.process(a.s, b.s, p, 0, &err);
+                cudaDeviceSynchronize();
+                cudaMemcpy2DFromArray(out.data(), W * 4, b.arr, 0, 0, W * 4, H, cudaMemcpyDeviceToHost);
+            };
+            runS(0.0f);   const auto s0 = out;
+            runS(137.0f); int diff = 0;
+            for (size_t i = 0; i < out.size(); ++i) diff += memcmp(&out[i], &s0[i], 4) != 0;
+            char buf[120];
+            snprintf(buf, sizeof(buf), "%s%s: Start Angle 0 vs 137 differ at %d of %d pixels",
+                     g.dir == layout::Direction::Circular ? "Circular" : "Dome rings",
+                     fade ? ", length 0.6 + fade" : "", diff, (int)out.size());
+            check(diff * 1000 < (int)out.size(), buf);   // the seam is gone; only ties in angle may swap
         }
     }
 

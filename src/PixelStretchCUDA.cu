@@ -338,7 +338,23 @@ __global__ void writeKernel(
             const PX untouched = maskOpen ? pixio::zeroWord<PX>()
                                           : pixio::readPixel<PX>(inSurf, x, y);
 
-            const E prim = asc ? scanFwd[k] : scanBack[k];
+            E prim = asc ? scanFwd[k] : scanBack[k];
+
+            // A loop (Circular, Dome rings) has no real start. With no region cutting it, a
+            // slot before the line's first survivor takes the last one, carried across the
+            // seam, so the Start Angle leaves no mark.
+            const bool seamless = sl.closed && region == nullptr;
+            int line = 0, pos = 0, first = 0, L = 0, wrap = 0;
+            bool located = false;
+            if (seamless && !(prim & Elem<E>::VAL))
+            {
+                sl.linePos(k, line, pos);
+                first = k - pos;
+                L     = sl.lineLen(line);
+                located = true;
+                prim  = asc ? scanFwd[first + L - 1] : scanBack[first];
+                wrap  = asc ? -L : L;
+            }
 
             if (!(prim & Elem<E>::VAL))
             {
@@ -346,13 +362,16 @@ __global__ void writeKernel(
             }
             else
             {
-                int line, pos;
-                sl.linePos(k, line, pos);
-                const int first = k - pos;
-                const int L     = sl.lineLen(line);
+                if (!located)
+                {
+                    sl.linePos(k, line, pos);
+                    first = k - pos;
+                    L     = sl.lineLen(line);
+                }
                 int survivorPos = (int)(prim & Elem<E>::POS);
 
                 PX color = survivorColor<PX>(inSurf, sl, first, survivorPos);
+                survivorPos += wrap;
                 int d           = asc ? (pos - survivorPos) : (survivorPos - pos);
 
                 bool edgeHold = false;
@@ -380,6 +399,13 @@ __global__ void writeKernel(
                     if (sec & Elem<E>::VAL) boundary = (int)(sec & Elem<E>::POS);
                     else if (span)   { int edge = (int)(span[k] & Elem<E>::POS);
                                        boundary = asc ? (edge + 1) : (edge - 1); }
+                    else if (seamless)
+                    {
+                        // The next survivor round the loop: the line's first (or last), a lap on.
+                        const E w = asc ? scanBack[first] : scanFwd[first + L - 1];
+                        boundary = (w & Elem<E>::VAL) ? (int)(w & Elem<E>::POS) + (asc ? L : -L)
+                                                      : (asc ? L : -1);
+                    }
                     else             boundary = asc ? L : -1;
                     int S = asc ? (boundary - survivorPos) : (survivorPos - boundary);
                     float stretchSpan = stretchLength * (float)S;

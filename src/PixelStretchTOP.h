@@ -29,7 +29,7 @@ public:
     virtual void    setupParameters(OP_ParameterManager* manager, void* reserved1) override;
 
 private:
-    void                    applyEnables(const OP_Inputs* inputs);
+    void                    applyEnables(const OP_Inputs* inputs, bool haveMask);
     uint64_t                myEnableMask    = 0;
     bool                    myEnableApplied = false;
     const OP_NodeInfo*  myNodeInfo;

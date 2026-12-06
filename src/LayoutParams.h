@@ -47,7 +47,7 @@ inline void appendLinePars(OP_ParameterManager* manager, const char* page)
         OP_NumericParameter np("Linecenter");
         np.label = "Center / Zenith";
         np.page  = page;
-        np.help  = "Centre of Radial, Circular and Spiral lines, and the zenith (fisheye centre) "
+        np.help  = "Centre of Radial and Circular lines, and the zenith (fisheye centre) "
                    "for Dome. 0-1 across the image.";
         np.defaultValues[0] = 0.5; np.defaultValues[1] = 0.5;
         for (int i = 0; i < 2; ++i) { np.minSliders[i] = 0.0; np.maxSliders[i] = 1.0; }
@@ -57,8 +57,10 @@ inline void appendLinePars(OP_ParameterManager* manager, const char* page)
         OP_NumericParameter np("Linestart");
         np.label = "Start Angle";
         np.page  = page;
-        np.help  = "Where each loop starts and ends (its seam), in degrees. Radial: where the rays "
-                   "are split. Circular, Spiral and Dome: where every line begins.";
+        np.help  = "Circular and Dome rings: where each ring starts and ends, in degrees. Sort "
+                   "begins every ring here, so it moves where dark meets bright. Stretch carries "
+                   "its smears across it, so it only shows where a depth or mask region cuts a "
+                   "ring. Radial and Dome meridians: turns the wedges when Line Width is 2 or more.";
         np.defaultValues[0] = 0.0;
         np.minSliders[0] = 0.0; np.maxSliders[0] = 360.0;
         appendOk(manager->appendFloat(np));
@@ -72,15 +74,6 @@ inline void appendLinePars(OP_ParameterManager* manager, const char* page)
         np.defaultValues[0] = 1.0;
         np.minValues[0] = 0.5; np.clampMins[0] = true;
         np.minSliders[0] = 1.0; np.maxSliders[0] = 32.0;
-        appendOk(manager->appendFloat(np));
-    }
-    {
-        OP_NumericParameter np("Spiralpitch");
-        np.label = "Spiral Pitch";
-        np.page  = page;
-        np.help  = "Spiral: pixels outward per full turn. Negative turns the other way.";
-        np.defaultValues[0] = 48.0;
-        np.minSliders[0] = -256.0; np.maxSliders[0] = 256.0;
         appendOk(manager->appendFloat(np));
     }
     {
@@ -161,19 +154,24 @@ struct EnableList
     }
 };
 
-// What the chosen direction uses.
-inline void lineEnables(const OP_Inputs* inputs, EnableList& e)
+// What the chosen direction uses. seamShows: whether a ring's start shows in the result.
+// Sort begins every ring there; Stretch carries smears across it unless a region cuts the ring.
+inline void lineEnables(const OP_Inputs* inputs, EnableList& e, bool seamShows = true)
 {
     const auto dir = (Direction)std::clamp(inputs->getParInt("Axis"), 0, kNumDirections - 1);
     const bool tabled = dir != Direction::Horizontal && dir != Direction::Vertical;
     const bool round  = dir == Direction::Radial || dir == Direction::Circular
-                     || dir == Direction::Spiral || dir == Direction::Dome;
+                     || dir == Direction::Dome;
     const bool dome   = dir == Direction::Dome;
+    const bool rings  = dir == Direction::Circular
+                     || (dome && inputs->getParInt("Domelines") == (int)DomeLines::Rings);
+    // On rays and meridians the start angle only moves line boundaries, which shows once
+    // the lines are wide enough to be wedges.
+    const bool wedges = round && !rings && inputs->getParDouble("Linewidth") >= 2.0;
     e.add("Lineangle",   dir == Direction::Angle);
     e.add("Linecenter",  round);
-    e.add("Linestart",   round);
+    e.add("Linestart",   (rings && seamShows) || wedges);
     e.add("Linewidth",   tabled);
-    e.add("Spiralpitch", dir == Direction::Spiral);
     e.add("Domeradius",  dome);
     e.add("Domefov",     dome);
     e.add("Domelines",   dome);
@@ -220,7 +218,6 @@ inline Geometry readGeometry(const OP_Inputs* inputs)
     g.cy        = (float)inputs->getParDouble("Linecenter", 1);
     g.start     = (float)inputs->getParDouble("Linestart");
     g.spacing   = std::max(0.5f, (float)inputs->getParDouble("Linewidth"));
-    g.pitch     = (float)inputs->getParDouble("Spiralpitch");
     g.radius    = std::max(0.01f, (float)inputs->getParDouble("Domeradius"));
     g.fov       = std::clamp((float)inputs->getParDouble("Domefov"), 1.0f, 360.0f);
     g.domeLines = (DomeLines)std::clamp(inputs->getParInt("Domelines"), 0, kNumDomeLines - 1);
@@ -229,10 +226,9 @@ inline Geometry readGeometry(const OP_Inputs* inputs)
 
     // Fields a direction ignores are zeroed, so changing them never rebuilds the table.
     const bool round = g.dir == Direction::Radial || g.dir == Direction::Circular
-                    || g.dir == Direction::Spiral || g.dir == Direction::Dome;
+                    || g.dir == Direction::Dome;
     if (g.dir != Direction::Angle)  g.angle = 0.0f;
     if (!round)                     { g.cx = g.cy = 0.0f; g.start = 0.0f; }
-    if (g.dir != Direction::Spiral) g.pitch = 0.0f;
     if (g.dir != Direction::Dome)
     {
         g.radius = g.fov = g.tilt = g.tiltDir = 0.0f;

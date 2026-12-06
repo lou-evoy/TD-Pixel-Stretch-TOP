@@ -135,7 +135,6 @@ const Expect kExpected[] = {
     { "Linecenter",     "xy",     "Stretch" },
     { "Linestart",      "float",  "Stretch" },
     { "Linewidth",      "float",  "Stretch" },
-    { "Spiralpitch",    "float",  "Stretch" },
     { "Domeradius",     "float",  "Stretch" },
     { "Domefov",        "float",  "Stretch" },
     { "Domelines",      "menu",   "Stretch" },

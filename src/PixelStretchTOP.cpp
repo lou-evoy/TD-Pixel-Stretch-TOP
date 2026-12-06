@@ -104,7 +104,8 @@ void
 PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 {
     myError = nullptr;
-    applyEnables(inputs);
+    const OP_TOPInput* maskTop = inputs->getParTOP("Masktop");
+    applyEnables(inputs, maskTop != nullptr);
 
     if (inputs->getNumInputs() < 1)
     {
@@ -156,7 +157,7 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     if (depthWanted) myDepthSrc.requestPar(inputs, "Depthtop", myStream);
     else             myDepthSrc.forget();
-    myMaskSrc.requestPar(inputs, "Masktop", myStream);
+    myMaskSrc.requestTop(maskTop, myStream);
     myDriverSrc.requestPar(inputs, "Drivertop", myStream);
 
     const OP_CUDAArrayInfo* outputArrayInfo = output->createCUDAArray(info, nullptr);
@@ -350,10 +351,12 @@ PixelStretchTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
 }
 
 void
-PixelStretchTOP::applyEnables(const OP_Inputs* inputs)
+PixelStretchTOP::applyEnables(const OP_Inputs* inputs, bool haveMask)
 {
     layout::EnableList e;
-    layout::lineEnables(inputs, e);
+    // Loops are seamless unless a depth or mask region cuts them (see writeKernel).
+    const bool regionCuts = haveMask || inputs->getParInt("Depthcompare") != 0;
+    layout::lineEnables(inputs, e, regionCuts);
     layout::depthEnables(inputs, e);
     const int fx = inputs->getParInt("Effectop");
     e.add("Effectamount", fx != 0);

@@ -78,9 +78,15 @@ public:
 
     bool requestPar(const TD::OP_Inputs* inputs, const char* parName, cudaStream_t stream)
     {
+        return requestTop(inputs->getParTOP(parName), stream);
+    }
+
+    // Same, for a TOP the caller already looked up (to read the parameter once per cook).
+    bool requestTop(const TD::OP_TOPInput* top, cudaStream_t stream)
+    {
         myArrayInfo = nullptr;
         myViaPar = false;
-        myInput = inputs->getParTOP(parName);
+        myInput = top;
         if (myInput && myInput->textureDesc.texDim != TD::OP_TexDim::e2D)
             myInput = nullptr;
         if (!myInput)

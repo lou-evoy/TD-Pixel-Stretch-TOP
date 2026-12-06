@@ -26,9 +26,6 @@ struct Prepared
     float start;               // radians
     float lineOffset;          // keeps Angle line ids positive
     int   rays;                // Radial
-    float pitch;               // Spiral, pixels per turn (absolute)
-    int   arms;                // Spiral
-    int   flip;                // Spiral turns the other way
     float invRadius;           // Dome, 1 / fisheye radius in pixels
     float halfFov;             // Dome, radians from the centre to the rim
     float step;                // Dome, radians per line
@@ -86,16 +83,6 @@ static __device__ __forceinline__ bool classify(const Prepared& g, int x, int y,
         {
             line = (uint32_t)(sqrtf(px * px + py * py) * g.invSpacing);
             pos  = wrap2Pi(atan2f(py, px) - g.start);
-            return true;
-        }
-        case Direction::Spiral:
-        {
-            float t = wrap2Pi(atan2f(py, px) - g.start) * (1.0f / k2Pi);
-            if (g.flip) t = 1.0f - t;
-            const float u    = sqrtf(px * px + py * py) / g.pitch - t;
-            const float turn = floorf(u);
-            line = min((uint32_t)((u - turn) * (float)g.arms), (uint32_t)(g.arms - 1));
-            pos  = turn + t;
             return true;
         }
         case Direction::Dome:
@@ -264,10 +251,6 @@ static Prepared prepare(const Geometry& g)
 
     p.rays  = (int)fmaxf(1.0f, roundf(k2Pi * reach * p.invSpacing));
 
-    p.pitch = fmaxf(fabsf(g.pitch), 0.5f);
-    p.flip  = g.pitch < 0.0f;
-    p.arms  = (int)fmaxf(1.0f, roundf(p.pitch * p.invSpacing));
-
     const float rPx = fmaxf(g.radius, 0.01f) * 0.5f * (float)(g.width < g.height ? g.width : g.height);
     p.invRadius = 1.0f / rPx;
     p.halfFov   = fminf(fmaxf(g.fov, 1.0f), 360.0f) * 0.5f * deg;
@@ -286,7 +269,6 @@ static Prepared prepare(const Geometry& g)
             break;
         case Direction::Radial:   lines = p.rays; lo = 0.0f; hi = reach; break;
         case Direction::Circular: lines = ceil(reach * p.invSpacing) + 2.0; break;
-        case Direction::Spiral:   lines = p.arms; lo = -1.0f; hi = reach / p.pitch + 2.0f; break;
         case Direction::Dome:
         default:
             if (g.domeLines == DomeLines::Rings) lines = ceil(kPi / p.step) + 2.0;
@@ -425,6 +407,7 @@ cudaError_t Table::update(const Geometry& g, cudaStream_t stream, Slots& out, co
     mySlots.lines  = (int32_t)host[1];
     mySlots.maxLen = (int32_t)host[2];
     mySlots.L      = mySlots.maxLen;
+    mySlots.closed = g.loops() ? 1 : 0;
     myGeom  = g;
     myValid = true;
     out = mySlots;

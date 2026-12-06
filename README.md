@@ -1,7 +1,7 @@
 # Pixel Stretch TOP — real-time GPU pixel stretch for TouchDesigner (CUDA)
 
 A custom TOP that propagates the last surviving pixel's color across the parts of each
-scanline removed by a threshold, along rows, columns, angles, rays, rings, spirals or dome circles. The node allows for an optional fade-to-black and adjustable stretch length.
+scanline removed by a threshold, along rows, columns, angles, rays, rings or dome circles. The node allows for an optional fade-to-black and adjustable stretch length.
 
 **Input:** one image. Depth and mask are optional and come from the **Depth TOP** and
 **Mask TOP** parameters rather than from input connectors — on TouchDesigner 2025.33070,
@@ -17,7 +17,7 @@ metres or disparity works: **Depth Units** on Auto measures its range on the GPU
 normalises it for free, or type the Raw Near / Far yourself.
 
 **Directions.** Besides Horizontal and Vertical, lines can run at any **Angle**, as **Radial**
-rays or **Circular** rings around a centre, along a **Spiral**, or across a **Dome** (equidistant
+rays or **Circular** rings around a centre, or across a **Dome** (equidistant
 fisheye, 180° by default and any FOV up to 360°). In Dome mode the lines are circles on the
 sphere around a pole you can tilt. With the pole at the zenith they are rings or rays; tilted
 90°, each ring loops from the front, over the top, to the back and under the floor, skipping

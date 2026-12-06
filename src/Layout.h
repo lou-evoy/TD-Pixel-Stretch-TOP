@@ -21,17 +21,15 @@ enum class Direction : int32_t
     Angle,
     Radial,
     Circular,
-    Spiral,
     Dome,
 };
 
-inline constexpr int kNumDirections = 7;
+inline constexpr int kNumDirections = 6;
 inline const char* kDirNames[kNumDirections] = {
-    "Horizontal", "Vertical", "Angle", "Radial", "Circular", "Spiral", "Dome"
+    "Horizontal", "Vertical", "Angle", "Radial", "Circular", "Dome"
 };
 inline const char* kDirLabels[kNumDirections] = {
-    "Horizontal", "Vertical", "Angle", "Radial (Rays)", "Circular (Rings)", "Spiral",
-    "Dome (Fisheye)"
+    "Horizontal", "Vertical", "Angle", "Radial (Rays)", "Circular (Rings)", "Dome (Fisheye)"
 };
 
 enum class DomeLines : int32_t
@@ -55,7 +53,6 @@ struct Geometry
     float     cy       = 0.5f;
     float     start    = 0.0f;   // degrees, where a loop starts (its seam)
     float     spacing  = 1.0f;   // line width in pixels
-    float     pitch    = 32.0f;  // pixels per turn, Spiral; negative turns the other way
     float     radius   = 1.0f;   // Dome: 1 = half the shorter side
     float     fov      = 180.0f; // Dome: degrees across the fisheye circle
     DomeLines domeLines = DomeLines::Rings;
@@ -63,6 +60,11 @@ struct Geometry
     float     tiltDir  = 0.0f;   // Dome: direction the pole tilts toward, degrees
 
     bool tabled() const { return dir != Direction::Horizontal && dir != Direction::Vertical; }
+    // Lines that are closed loops: their end meets their start at the Start Angle.
+    bool loops()  const
+    {
+        return dir == Direction::Circular || (dir == Direction::Dome && domeLines == DomeLines::Rings);
+    }
     bool same(const Geometry& o) const { return std::memcmp(this, &o, sizeof(*this)) == 0; }
 };
 
@@ -78,6 +80,7 @@ struct Slots
     int32_t maxLen = 0;
     int32_t L      = 0;                // line length on the row / column path
     int32_t vertical = 0;
+    int32_t closed   = 0;              // every line is a loop (Circular, Dome rings)
 
     bool tabled()  const { return xy != nullptr; }
     bool partial() const { return count < W * H; }
