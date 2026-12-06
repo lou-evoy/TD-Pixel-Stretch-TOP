@@ -5,6 +5,7 @@
 #include "AuxInput.h"
 #include "PixelIO.h"
 #include "Composite.h"
+#include "DepthMap.h"
 #include <cstdint>
 
 namespace pixelstretch {
@@ -61,6 +62,7 @@ struct Params
     float        depthTol     = 0.05f;
     float        depthMin     = 0.25f;
     float        depthMax     = 0.75f;
+    depthmap::DepthMap depthMap;
     float        maskThreshold = 0.5f;
 
     bool         confine      = true;

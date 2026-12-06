@@ -152,6 +152,7 @@ public:
         t.width  = (int)myArrayInfo->textureDesc.width;
         t.height = (int)myArrayInfo->textureDesc.height;
         t.nch    = nch;
+        t.isFloat = fixedPoint ? 0 : 1;
         t.sem    = sem;
         t.bgra   = bgra;
         myPath = AuxPath::ZeroCopy;

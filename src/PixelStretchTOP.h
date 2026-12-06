@@ -3,6 +3,7 @@
 
 #include "TOP_CPlusPlusBase.h"
 #include "cuda_runtime.h"
+#include <string>
 #include "AuxSource.h"
 #include "PixelStretchCUDA.h"
 
@@ -39,6 +40,13 @@ private:
     auxsrc::AuxSource   myDriverSrc;
 
     pixelstretch::PixelStretcher  myStretcher;
+
+    depthmap::RangeProbe    myDepthProbe;
+    depthmap::Mapper        myDepthMapper;
+    std::string             myDepthTop;
+    int32_t                 myDepthUnits = -1;
+    float                   myDepthNear  = 0.0f;
+    float                   myDepthFar   = 1.0f;
 
     const char*         myError;
 };

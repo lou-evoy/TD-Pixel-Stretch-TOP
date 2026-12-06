@@ -22,6 +22,7 @@ struct AuxTex
     int32_t             nch    = 0;
     AuxSemantic         sem    = AuxSemantic::Mono;
     int32_t             bgra   = 0;
+    int32_t             isFloat = 0;
 };
 
 #if defined(__CUDACC__)
