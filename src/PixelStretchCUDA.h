@@ -89,7 +89,7 @@ struct Params
 
     Effect   effect       = Effect::Off;
     float    effectAmount = 1.0f;
-    float    tint[3]      = { 1.0f, 0.2f, 0.6f };
+    float    tint[3]      = { 1.0f, 1.0f, 1.0f };
 };
 
 class PixelStretcher

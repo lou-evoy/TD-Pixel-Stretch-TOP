@@ -5,10 +5,10 @@
 
 #include "Layout.h"
 #include "CPlusPlus_Common.h"
-#include "TOP_CPlusPlusBase.h"
 
 #include <algorithm>
 #include <cassert>
+#include <cstdint>
 
 namespace layout {
 
@@ -139,39 +139,75 @@ inline void appendLinePars(OP_ParameterManager* manager, const char* page)
     }
 }
 
-// Greys out what the chosen direction does not use. Call from setParameterEnableStates(),
-// the SDK's replacement for enablePar().
-inline void setEnableStates(const OP_Inputs* inputs, OP_ParEnableState* state)
+// Which parameters are live. Built every cook from numeric reads only, then applied with
+// enablePar() only when it differs from what was applied last (see applyIfChanged).
+struct EnableList
+{
+    static constexpr int kMax = 32;
+    const char* name[kMax];
+    bool        on[kMax];
+    int         n = 0;
+
+    void add(const char* parName, bool enabled)
+    {
+        assert(n < kMax);
+        if (n < kMax) { name[n] = parName; on[n] = enabled; ++n; }
+    }
+    uint64_t mask() const
+    {
+        uint64_t m = (uint64_t)n << 40;
+        for (int i = 0; i < n; ++i) if (on[i]) m |= 1ull << i;
+        return m;
+    }
+};
+
+// What the chosen direction uses.
+inline void lineEnables(const OP_Inputs* inputs, EnableList& e)
 {
     const auto dir = (Direction)std::clamp(inputs->getParInt("Axis"), 0, kNumDirections - 1);
     const bool tabled = dir != Direction::Horizontal && dir != Direction::Vertical;
     const bool round  = dir == Direction::Radial || dir == Direction::Circular
                      || dir == Direction::Spiral || dir == Direction::Dome;
     const bool dome   = dir == Direction::Dome;
-    state->setEnableState("Lineangle",   dir == Direction::Angle);
-    state->setEnableState("Linecenter",  round);
-    state->setEnableState("Linestart",   round);
-    state->setEnableState("Linewidth",   tabled);
-    state->setEnableState("Spiralpitch", dir == Direction::Spiral);
-    state->setEnableState("Domeradius",  dome);
-    state->setEnableState("Domefov",     dome);
-    state->setEnableState("Domelines",   dome);
-    state->setEnableState("Poletilt",    dome);
-    state->setEnableState("Poledir",     dome);
+    e.add("Lineangle",   dir == Direction::Angle);
+    e.add("Linecenter",  round);
+    e.add("Linestart",   round);
+    e.add("Linewidth",   tabled);
+    e.add("Spiralpitch", dir == Direction::Spiral);
+    e.add("Domeradius",  dome);
+    e.add("Domefov",     dome);
+    e.add("Domelines",   dome);
+    e.add("Poletilt",    dome);
+    e.add("Poledir",     dome);
 }
 
 // The Depth page, shared by both nodes: Off 0, Less 1, Greater 2, Equal 3, Range 4.
-inline void setDepthEnableStates(const OP_Inputs* inputs, OP_ParEnableState* state)
+inline void depthEnables(const OP_Inputs* inputs, EnableList& e)
 {
     const int  cmp = std::clamp(inputs->getParInt("Depthcompare"), 0, 4);
     const bool on  = cmp != 0;
-    state->setEnableState("Depthchannel",   on);
-    state->setEnableState("Depthunits",     on);
-    state->setEnableState("Depthrawrange",  on && inputs->getParInt("Depthunits") == 2);
-    state->setEnableState("Depthinvert",    on);
-    state->setEnableState("Depthvalue",     cmp >= 1 && cmp <= 3);
-    state->setEnableState("Depthtolerance", cmp == 3);
-    state->setEnableState("Depthrange",     cmp == 4);
+    e.add("Depthchannel",   on);
+    e.add("Depthunits",     on);
+    e.add("Depthrawrange",  on && inputs->getParInt("Depthunits") == 2);
+    e.add("Depthinvert",    on);
+    e.add("Depthvalue",     cmp >= 1 && cmp <= 3);
+    e.add("Depthtolerance", cmp == 3);
+    e.add("Depthrange",     cmp == 4);
+}
+
+// TouchDesigner 2025.33500 calls setParameterEnableStates() only while a node loads, so it
+// cannot follow a menu change; enablePar() from execute() can. Every call is kept to cooks
+// where something changed: an enablePar() landing while TouchDesigner undoes a full
+// parameter reset has frozen it before (2026-08), and fewer calls mean fewer chances.
+// The first cook applies everything, because TouchDesigner saves enable states in the .toe.
+inline void applyIfChanged(const OP_Inputs* inputs, const EnableList& e,
+                           uint64_t& applied, bool& haveApplied)
+{
+    const uint64_t m = e.mask();
+    if (haveApplied && m == applied) return;
+    for (int i = 0; i < e.n; ++i) inputs->enablePar(e.name[i], e.on[i]);
+    applied     = m;
+    haveApplied = true;
 }
 
 // width / height are filled in later from the input.

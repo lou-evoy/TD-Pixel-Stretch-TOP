@@ -27,10 +27,11 @@ public:
                                        void* reserved1) override;
 
     virtual void    setupParameters(OP_ParameterManager* manager, void* reserved1) override;
-    virtual void    setParameterEnableStates(const OP_Inputs* inputs, OP_ParEnableState* state,
-                                             void* reserved1) override;
 
 private:
+    void                    applyEnables(const OP_Inputs* inputs);
+    uint64_t                myEnableMask    = 0;
+    bool                    myEnableApplied = false;
     const OP_NodeInfo*  myNodeInfo;
     TOP_Context*        myContext;
     cudaStream_t        myStream;

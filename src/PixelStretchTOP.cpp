@@ -84,7 +84,8 @@ PixelStretchTOP::getGeneralInfo(TOP_GeneralInfo* ginfo, const OP_Inputs*, void*)
 {
     ginfo->cookEveryFrame = false;
     ginfo->cookEveryFrameIfAsked = false;
-    // Never call enablePar(): it deadlocks TouchDesigner when a full parameter reset is undone.
+    // Never call enablePar() here: it deadlocked TouchDesigner when a full parameter reset
+    // was undone. Greying out happens in execute(), see applyEnables().
 
 }
 
@@ -103,6 +104,7 @@ void
 PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 {
     myError = nullptr;
+    applyEnables(inputs);
 
     if (inputs->getNumInputs() < 1)
     {
@@ -348,15 +350,16 @@ PixelStretchTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
 }
 
 void
-PixelStretchTOP::setParameterEnableStates(const OP_Inputs* inputs, OP_ParEnableState* state, void*)
+PixelStretchTOP::applyEnables(const OP_Inputs* inputs)
 {
-    if (!inputs || !state) return;
-    layout::setEnableStates(inputs, state);
-    layout::setDepthEnableStates(inputs, state);
+    layout::EnableList e;
+    layout::lineEnables(inputs, e);
+    layout::depthEnables(inputs, e);
     const int fx = inputs->getParInt("Effectop");
-    state->setEnableState("Effectamount", fx != 0);
-    state->setEnableState("Effecttint",   fx == (int)pixelstretch::Effect::StreakTint);
-    state->setEnableState("Fadeamount", inputs->getParInt("Fade") != 0);
+    e.add("Effectamount", fx != 0);
+    e.add("Effecttint",   fx == (int)pixelstretch::Effect::StreakTint);
+    e.add("Fadeamount", inputs->getParInt("Fade") != 0);
+    layout::applyIfChanged(inputs, e, myEnableMask, myEnableApplied);
 }
 
 void
@@ -619,7 +622,7 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         np.label = "Tint";
         np.page  = effectPage;
         np.help  = "Colour used by the tint effect.";
-        np.defaultValues[0] = 1.0; np.defaultValues[1] = 0.2; np.defaultValues[2] = 0.6;
+        np.defaultValues[0] = 1.0; np.defaultValues[1] = 1.0; np.defaultValues[2] = 1.0;
         for (int i = 0; i < 3; ++i) { np.minSliders[i] = 0.0; np.maxSliders[i] = 1.0; }
         { OP_ParAppendResult r_ = manager->appendRGB(np); assert(r_ == OP_ParAppendResult::Success); (void)r_; }
     }
