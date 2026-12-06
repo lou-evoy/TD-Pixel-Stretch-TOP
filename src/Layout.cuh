@@ -7,6 +7,8 @@
 
 #include <cub/device/device_radix_sort.cuh>
 #include <cub/device/device_scan.cuh>
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/iterator/transform_iterator.h>
 
 #include <algorithm>
 #include <cmath>
@@ -147,12 +149,26 @@ static __device__ __forceinline__ bool isHead(const K* keys, int k, int shift)
     return k == 0 || (keys[k] >> shift) != (keys[k - 1] >> shift);
 }
 
+// 1 where a line starts: fed straight into the scan, so no flag array is written.
 template <typename K>
-__global__ void layoutHeadKernel(const K* __restrict__ keys, int N, int shift,
-                                 uint32_t* __restrict__ head)
+struct HeadFlag
 {
-    for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
-        head[k] = isHead(keys, k, shift) ? 1u : 0u;
+    const K* keys;
+    int      shift;
+    __host__ __device__ uint32_t operator()(int k) const
+    {
+        if (keys[k] == ~(K)0) return 0u;
+        return (k == 0 || (keys[k] >> shift) != (keys[k - 1] >> shift)) ? 1u : 0u;
+    }
+};
+
+template <typename K>
+using HeadIter = thrust::transform_iterator<HeadFlag<K>, thrust::counting_iterator<int>>;
+
+template <typename K>
+static HeadIter<K> headIter(const K* keys, int shift)
+{
+    return thrust::make_transform_iterator(thrust::counting_iterator<int>(0), HeadFlag<K>{ keys, shift });
 }
 
 // After the scan, line[k] holds the 1-based line number of slot k.
@@ -175,19 +191,20 @@ __global__ void layoutStartKernel(const K* __restrict__ keys, int N, int shift,
     }
 }
 
-template <typename K>
-__global__ void layoutLenKernel(const K* __restrict__ keys, int N, int shift,
-                                const uint32_t* __restrict__ line,
-                                const uint32_t* __restrict__ start,
-                                uint32_t* __restrict__ counts)
+// Over lines, not slots: each line's length from its start and the next, the longest into
+// counts[2], and start[lines] = slots to close the last line.
+__global__ void layoutLenKernel(uint32_t* __restrict__ start, uint32_t* __restrict__ counts)
 {
-    for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
+    const uint32_t slots = counts[0], lines = counts[1];
+    uint32_t longest = 0;
+    for (uint32_t ln = blockIdx.x * blockDim.x + threadIdx.x; ln < lines; ln += gridDim.x * blockDim.x)
     {
-        if (keys[k] == ~(K)0) continue;
-        const bool last = (k == N - 1) || keys[k + 1] == ~(K)0
-                       || (keys[k + 1] >> shift) != (keys[k] >> shift);
-        if (last) atomicMax(&counts[2], (uint32_t)k + 1u - start[line[k]]);
+        const uint32_t end = (ln + 1 < lines) ? start[ln + 1] : slots;
+        longest = max(longest, end - start[ln]);
     }
+    for (int o = 16; o > 0; o >>= 1) longest = max(longest, __shfl_down_sync(0xffffffffu, longest, o));
+    if ((threadIdx.x & 31) == 0 && longest) atomicMax(&counts[2], longest);
+    if (blockIdx.x == 0 && threadIdx.x == 0) start[lines] = slots;
 }
 
 static int bitsFor(uint32_t n)
@@ -217,15 +234,15 @@ static cudaError_t buildPasses(const Prepared& pr, int W, int H, int grid, int B
     const int sortEnd = (endBit + 1 > (int)(8 * sizeof(K))) ? (int)(8 * sizeof(K)) : endBit + 1;
     if ((e = cub::DeviceRadixSort::SortPairs(temp, bytes, k0, k1, vals, xy, N, 0, sortEnd,
                                              stream)) != cudaSuccess) return e;
-    layoutHeadKernel<K><<<grid, BS, 0, stream>>>(k1, N, shift, line);
-    if ((e = cudaGetLastError()) != cudaSuccess) return e;
     bytes = tempBytes;
-    if ((e = cub::DeviceScan::InclusiveSum(temp, bytes, line, line, N, stream)) != cudaSuccess)
+    if ((e = cub::DeviceScan::InclusiveSum(temp, bytes, headIter<K>(k1, shift), line, N,
+                                           stream)) != cudaSuccess)
         return e;
     if ((e = cudaMemsetAsync(counts, 0, 3 * sizeof(uint32_t), stream)) != cudaSuccess) return e;
     layoutStartKernel<K><<<grid, BS, 0, stream>>>(k1, N, shift, line, start, counts);
     if ((e = cudaGetLastError()) != cudaSuccess) return e;
-    layoutLenKernel<K><<<grid, BS, 0, stream>>>(k1, N, shift, line, start, counts);
+    const int lineGrid = (int)std::min<uint32_t>((pr.maxLines + 255u) / 256u + 1u, 1024u);
+    layoutLenKernel<<<lineGrid, 256, 0, stream>>>(start, counts);
     return cudaGetLastError();
 }
 
@@ -368,7 +385,14 @@ cudaError_t Table::update(const Geometry& g, cudaStream_t stream, Slots& out, co
                                                        (uint32_t*)myKeysAlt, myVals, myXY, N));
             if (narrow > sortBytes) sortBytes = narrow;
         }
-        LAYOUT_TRY(cub::DeviceScan::InclusiveSum(nullptr, scanBytes, myLine, myLine, N));
+        {
+            size_t s32 = 0, s64 = 0;
+            LAYOUT_TRY(cub::DeviceScan::InclusiveSum(nullptr, s32,
+                headIter<uint32_t>((const uint32_t*)myKeysAlt, 0), myLine, N));
+            LAYOUT_TRY(cub::DeviceScan::InclusiveSum(nullptr, s64,
+                headIter<unsigned long long>(myKeysAlt, 0), myLine, N));
+            scanBytes = s32 > s64 ? s32 : s64;
+        }
         myTempBytes = sortBytes > scanBytes ? sortBytes : scanBytes;
         LAYOUT_TRY(cudaMalloc(&myTemp, myTempBytes));
         myScratchCap = N;
@@ -393,9 +417,7 @@ cudaError_t Table::update(const Geometry& g, cudaStream_t stream, Slots& out, co
         goto done;
     }
 
-    // Close the last line: start[lines] == count.
-    LAYOUT_TRY(cudaMemcpyAsync(myStart + host[1], &myCounts[0], sizeof(uint32_t),
-                               cudaMemcpyDeviceToDevice, stream));
+    // layoutLenKernel closed the last line: start[lines] == count.
 
     mySlots = Slots{};
     mySlots.xy     = myXY;
@@ -410,6 +432,7 @@ cudaError_t Table::update(const Geometry& g, cudaStream_t stream, Slots& out, co
     mySlots.closed = g.loops() ? 1 : 0;
     myGeom  = g;
     myValid = true;
+    ++myVersion;
     out = mySlots;
 
 done:

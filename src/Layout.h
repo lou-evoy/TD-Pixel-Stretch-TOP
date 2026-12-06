@@ -135,12 +135,15 @@ public:
     // so a rebuild allocates nothing; the first frame it holds still frees them.
     cudaError_t update(const Geometry& g, cudaStream_t stream, Slots& out, const char** err);
     void release();
+    // Changes every time the table is rebuilt, so users can cache what they derive from it.
+    uint64_t version() const { return myVersion; }
 
 private:
     void releaseScratch();
 
     Geometry  myGeom;
     bool      myValid = false;
+    uint64_t  myVersion = 0;
     int64_t   myCap   = 0;              // pixels the table buffers hold
     uint32_t* myXY    = nullptr;
     uint32_t* myLine  = nullptr;
