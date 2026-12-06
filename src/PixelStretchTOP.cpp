@@ -1,11 +1,12 @@
 #include "PixelStretchTOP.h"
+#include "LayoutParams.h"
 
 #include <cassert>
 #include <cstdio>
 #include <algorithm>
 #include <cmath>
 
-static const char* kVersion = "2.1.0";
+static const char* kVersion = "2.2.0";
 
 extern "C"
 {
@@ -31,7 +32,7 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
     info->customOPInfo.maxInputs = 1;
 
     info->customOPInfo.majorVersion = 2;
-    info->customOPInfo.minorVersion = 1;
+    info->customOPInfo.minorVersion = 2;
 }
 
 DLLEXPORT TOP_CPlusPlusBase*
@@ -130,12 +131,9 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
         return;
     }
 
-    const pixelstretch::Axis axisPar =
-        (pixelstretch::Axis)std::clamp(inputs->getParInt("Axis"), 0, 1);
     {
         const char* why = nullptr;
-        if (!pixelstretch::supportedResolution((int)inDesc.width, (int)inDesc.height,
-                                               axisPar, &why))
+        if (!pixelstretch::supportedResolution((int)inDesc.width, (int)inDesc.height, &why))
         {
             myError = why;
             return;
@@ -170,7 +168,7 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
     p.width     = (int)inDesc.width;
     p.height    = (int)inDesc.height;
     p.fmt       = inFmt;
-    p.axis      = axisPar;
+    p.geom      = layout::readGeometry(inputs);
     p.order     = (pixelstretch::Order)  std::clamp(inputs->getParInt("Order"), 0, 1);
     p.criterion = (pixelstretch::Channel)std::clamp(inputs->getParInt("Threshcrit"), 0, 7);
     p.threshold = (float)std::clamp(inputs->getParDouble("Threshold"), 0.0, 1.0);
@@ -347,16 +345,7 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         OP_ParAppendResult res = manager->appendToggle(np);
         assert(res == OP_ParAppendResult::Success);
     }
-    {
-        OP_StringParameter sp("Axis");
-        sp.label = "Stretch Axis";
-        sp.page  = page;
-        sp.defaultValue = "Horizontal";
-        const char* names[]  = { "Horizontal", "Vertical" };
-        const char* labels[] = { "Horizontal", "Vertical" };
-        OP_ParAppendResult res = manager->appendMenu(sp, 2, names, labels);
-        assert(res == OP_ParAppendResult::Success);
-    }
+    layout::appendDirectionMenu(manager, page, "Stretch Direction");
 
     {
         OP_StringParameter sp("Order");
@@ -427,6 +416,8 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
 
     const char* chanNames[] = { "Luminance", "Hue", "Saturation", "Value",
                                 "Red", "Green", "Blue", "Alpha" };
+    layout::appendLinesPage(manager);
+
     const char* depthPage = "Depth";
     {
         OP_StringParameter sp("Depthtop");

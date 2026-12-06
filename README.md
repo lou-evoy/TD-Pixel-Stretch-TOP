@@ -1,7 +1,7 @@
 # Pixel Stretch TOP — real-time GPU pixel stretch for TouchDesigner (CUDA)
 
 A custom TOP that propagates the last surviving pixel's color across the parts of each
-scanline removed by a threshold. The node allows for an optional fade-to-black and adjustable stretch length.
+scanline removed by a threshold, along rows, columns, angles, rays, rings, spirals or dome circles. The node allows for an optional fade-to-black and adjustable stretch length.
 
 **Input:** one image. Depth and mask are optional and come from the **Depth TOP** and
 **Mask TOP** parameters rather than from input connectors — on TouchDesigner 2025.33070,
@@ -13,7 +13,18 @@ slice are never touched and no smear crosses its edge. **Confine To Region** (on
 governs the *mask* only: on, the smear stops at the mask edge and the stretch and its fade
 are sized to that span; off, it escapes and keeps filling, and wherever it does not reach the
 original pixel stands. Depth values are not clamped to 0–1, so a 32-bit float depth map in
-metres or disparity works as-is.
+metres or disparity works: **Depth Units** on Auto measures its range on the GPU and
+normalises it for free, or type the Raw Near / Far yourself.
+
+**Directions.** Besides Horizontal and Vertical, lines can run at any **Angle**, as **Radial**
+rays or **Circular** rings around a centre, along a **Spiral**, or across a **Dome** (equidistant
+fisheye, 180° by default and any FOV up to 360°). In Dome mode the lines are circles on the
+sphere around a pole you can tilt. With the pole at the zenith they are rings or rays; tilted
+90°, each ring loops from the front, over the top, to the back and under the floor, skipping
+the part the fisheye doesn't see. Pixels outside the fisheye circle are left untouched. The
+non-row directions use a pixel-order table built on the GPU only when the geometry changes, so
+a frame costs within about 10–40% of a plain row pass. Animating the geometry rebuilds the
+table each frame (about 1.5 ms at 4K on an RTX A6000).
 
 **Pixel formats.** Every format TouchDesigner can hand over is accepted: 8-bit and 16-bit fixed,
 16-bit float and 32-bit float, in Mono, Mono+Alpha, Alpha, RG, RGBA and BGRA. The output keeps the

@@ -131,6 +131,16 @@ const Expect kExpected[] = {
     { "Stretchlength",  "float",  "Stretch" },
     { "Fade",           "toggle", "Stretch" },
     { "Fadeamount",     "float",  "Stretch" },
+    { "Lineangle",      "float",  "Lines" },
+    { "Linecenter",     "xy",     "Lines" },
+    { "Linestart",      "float",  "Lines" },
+    { "Linewidth",      "float",  "Lines" },
+    { "Spiralpitch",    "float",  "Lines" },
+    { "Domeradius",     "float",  "Lines" },
+    { "Domefov",        "float",  "Lines" },
+    { "Domelines",      "menu",   "Lines" },
+    { "Poletilt",       "float",  "Lines" },
+    { "Poledir",        "float",  "Lines" },
     { "Depthtop",       "TOP",    "Depth" },
     { "Depthcompare",   "menu",   "Depth" },
     { "Depthchannel",   "menu",   "Depth" },
@@ -224,7 +234,7 @@ int main()
     check(menusOk, "every menu has non-empty entries");
 
     struct { const char* name; int n; } kMenuSizes[] = {
-        { "Axis", 2 }, { "Order", 2 }, { "Threshcrit", 8 },
+        { "Axis", layout::kNumDirections }, { "Domelines", layout::kNumDomeLines }, { "Order", 2 }, { "Threshcrit", 8 },
         { "Depthcompare", 5 }, { "Depthchannel", 8 }, { "Depthunits", 3 },
         { "Compop", comp::kNumOps },
     };

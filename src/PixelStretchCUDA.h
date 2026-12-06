@@ -6,19 +6,14 @@
 #include "PixelIO.h"
 #include "Composite.h"
 #include "DepthMap.h"
+#include "Layout.h"
 #include <cstdint>
 
 namespace pixelstretch {
 
 static constexpr int64_t kMaxPixels = 2147483391ll;
 
-enum class Axis : int32_t
-{
-    Horizontal = 0,
-    Vertical   = 1,
-};
-
-bool supportedResolution(int width, int height, Axis axis, const char** why);
+bool supportedResolution(int width, int height, const char** why);
 
 enum class Order : int32_t
 {
@@ -45,7 +40,7 @@ struct Params
 {
     int32_t  width     = 0;
     int32_t  height    = 0;
-    Axis     axis      = Axis::Horizontal;
+    layout::Geometry geom;   // direction and the line shape; width/height filled in by process()
     Order    order     = Order::Ascending;
 
     Channel  criterion = Channel::Luminance;
@@ -96,7 +91,7 @@ public:
                         const char** outError);
 
 private:
-    cudaError_t ensureCapacity(int width, int height, Axis axis, const char** outError);
+    cudaError_t ensureCapacity(int64_t N, int maxLen, const char** outError);
     void        freeAll();
 
     int64_t              myCapacity     = 0;
@@ -111,6 +106,8 @@ private:
     int                  myElemBytes    = 0;
     void*                myCubTemp      = nullptr;
     size_t               myCubTempBytes = 0;
+
+    layout::Table        myLayout;
 };
 
 }

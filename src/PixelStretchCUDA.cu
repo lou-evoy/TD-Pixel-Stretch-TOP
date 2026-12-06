@@ -1,5 +1,6 @@
 #include "PixelStretchCUDA.h"
 #include "CudaCheck.h"
+#include "Layout.cuh"
 
 #include "device_launch_parameters.h"
 #include <cub/device/device_scan.cuh>
@@ -50,24 +51,16 @@ struct StretchOp
 };
 
 template <typename PX> static __device__ __forceinline__ PX
-survivorColor(cudaSurfaceObject_t inSurf, int line, int survivorPos, Axis axis)
+survivorColor(cudaSurfaceObject_t inSurf, const layout::Slots& sl, int first, int survivorPos)
 {
     int sx, sy;
-    if (axis == Axis::Horizontal) { sx = survivorPos; sy = line; }
-    else                          { sx = line;        sy = survivorPos; }
+    sl.toXY(first + survivorPos, sx, sy);
     return pixio::readPixel<PX>(inSurf, sx, sy);
 }
 
 static __host__ __device__ __forceinline__ int divUp(int a, int b)
 {
     return (a + b - 1) / b;
-}
-
-static __device__ __forceinline__ void lineOrderToXY(
-    int k, int width, int height, Axis axis, int& x, int& y)
-{
-    if (axis == Axis::Horizontal) { y = k / width;  x = k - y * width;  }
-    else                          { x = k / height; y = k - x * height; }
 }
 
 static __device__ __forceinline__ float channelValue(float4 c, Channel chan)
@@ -141,26 +134,26 @@ regionBits(auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan, de
 
 static __device__ __forceinline__ bool
 maskOpenAt(auxtex::AuxTex maskTex, float maskThreshold,
-           int k, int width, int height, Axis axis)
+           int k, const layout::Slots& sl)
 {
     if (maskTex.tex == 0) return true;
     int nx, ny;
-    lineOrderToXY(k, width, height, axis, nx, ny);
-    return auxtex::auxMaskValue(auxtex::auxSample(maskTex, nx, ny, width, height))
+    sl.toXY(k, nx, ny);
+    return auxtex::auxMaskValue(auxtex::auxSample(maskTex, nx, ny, sl.W, sl.H))
            > maskThreshold;
 }
 
 __global__ void regionKernel(
-    int width, int height, Axis axis,
+    layout::Slots sl,
     auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan, depthmap::DepthMap depthMap,
     float depthValue, float depthTol, float depthMin, float depthMax,
     auxtex::AuxTex maskTex, float maskThreshold, uint8_t* __restrict__ region)
 {
-    int N = width * height;
+    const int N = sl.count, width = sl.W, height = sl.H;
     for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
     {
         int x, y;
-        lineOrderToXY(k, width, height, axis, x, y);
+        sl.toXY(k, x, y);
         region[k] = regionBits(depthTex, depthCmp, depthChan, depthMap,
                                depthValue, depthTol, depthMin, depthMax,
                                maskTex, maskThreshold, x, y, width, height);
@@ -187,7 +180,7 @@ clearsThresholdValue(float crit, int keptThreshInt)
 
 template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
 __global__ void ingestKernel(
-    cudaSurfaceObject_t inSurf, int width, int height, Axis axis,
+    cudaSurfaceObject_t inSurf, layout::Slots sl,
     Channel criterion, int keptThreshInt, bool wantFwd, bool wantBack,
     const uint8_t* __restrict__ region, bool confine, bool inlineRegion,
     auxtex::AuxTex depthTex, DepthCompare depthCmp, Channel depthChan, depthmap::DepthMap depthMap,
@@ -198,12 +191,14 @@ __global__ void ingestKernel(
     E* __restrict__ span, bool spanAsc,
     E* __restrict__ scan, E* __restrict__ scanBack)
 {
-    int N = width * height;
-    int L = (axis == Axis::Horizontal) ? width : height;
+    const int N = sl.count, width = sl.W, height = sl.H;
     for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
     {
         int x, y;
-        lineOrderToXY(k, width, height, axis, x, y);
+        sl.toXY(k, x, y);
+        int line, pos;
+        sl.linePos(k, line, pos);
+        const int L = sl.lineLen(line);
 
         const bool driver = (driverTex.tex != 0);
         float crit;
@@ -224,7 +219,6 @@ __global__ void ingestKernel(
             }
         }
         const bool clearsThreshold = clearsThresholdValue<PREC>(crit, keptThreshInt);
-        int pos = k - (k / L) * L;
 
         uint8_t r;
         if (inlineRegion)
@@ -260,11 +254,11 @@ __global__ void ingestKernel(
         {
             if (wantFwd && pos > 0 && !(region != nullptr
                     ? (region[k - 1] & R_MASK) != 0
-                    : maskOpenAt(maskTex, maskThreshold, k - 1, width, height, axis)))
+                    : maskOpenAt(maskTex, maskThreshold, k - 1, sl)))
                 fwdHead = true;
             if (wantBack && pos < (L - 1) && !(region != nullptr
                     ? (region[k + 1] & R_MASK) != 0
-                    : maskOpenAt(maskTex, maskThreshold, k + 1, width, height, axis)))
+                    : maskOpenAt(maskTex, maskThreshold, k + 1, sl)))
                 backHead = true;
         }
 
@@ -277,18 +271,17 @@ template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX, bool CONFIN
 __global__ void writeKernel(
     const E* __restrict__ scanFwd, const E* __restrict__ scanBack,
     Order order, bool haveSecondary, bool fade, float fadeAmount, float stretchLength,
-    int width, int height, Axis axis,
+    layout::Slots sl,
     cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region,
     const E* __restrict__ span, cudaSurfaceObject_t outSurf,
     comp::Op op, float mix)
 {
-    int N = width * height;
-    int L = (axis == Axis::Horizontal) ? width : height;
+    const int N = sl.count;
     const bool asc = (order == Order::Ascending);
     for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < N; k += gridDim.x * blockDim.x)
     {
         int x, y;
-        lineOrderToXY(k, width, height, axis, x, y);
+        sl.toXY(k, x, y);
 
         const uint8_t r = (region != nullptr) ? region[k] : (uint8_t)(R_DEPTH | R_MASK);
         const bool depthOpen = (r & R_DEPTH) != 0;
@@ -312,11 +305,13 @@ __global__ void writeKernel(
             }
             else
             {
-                const int line  = k / L;
-                int pos         = k - line * L;
+                int line, pos;
+                sl.linePos(k, line, pos);
+                const int first = k - pos;
+                const int L     = sl.lineLen(line);
                 int survivorPos = (int)(prim & Elem<E>::POS);
 
-                PX color = survivorColor<PX>(inSurf, line, survivorPos, axis);
+                PX color = survivorColor<PX>(inSurf, sl, first, survivorPos);
                 int d           = asc ? (pos - survivorPos) : (survivorPos - pos);
 
                 bool edgeHold = false;
@@ -324,7 +319,7 @@ __global__ void writeKernel(
                 {
                     const int np = asc ? (survivorPos + 1) : (survivorPos - 1);
                     edgeHold = !(np >= 0 && np < L
-                                 && (region[line * L + np] & R_MASK) != 0);
+                                 && (region[first + np] & R_MASK) != 0);
                 }
 
                 if (edgeHold)
@@ -400,7 +395,7 @@ __global__ void passthroughKernel(
     pixio::writePixel<PX>(outSurf, x, y, pixio::readPixel<PX>(inSurf, x, y));
 }
 
-bool supportedResolution(int width, int height, Axis axis, const char** why)
+bool supportedResolution(int width, int height, const char** why)
 {
     if (width <= 0 || height <= 0)
     {
@@ -411,13 +406,6 @@ bool supportedResolution(int width, int height, Axis axis, const char** why)
     {
         if (why) *why = "Too many pixels: Pixel Stretch can handle just under 2.15 billion "
                         "(the scan's item-count limit). Reduce the resolution.";
-        return false;
-    }
-
-    const int64_t line = (axis == Axis::Horizontal) ? width : height;
-    if (line > Elem<uint32_t>::MAX_LINE)
-    {
-        if (why) *why = "The axis being stretched is longer than 2^30 pixels.";
         return false;
     }
     return true;
@@ -440,13 +428,9 @@ void PixelStretcher::freeAll()
     myElemBytes = 0;
 }
 
-cudaError_t PixelStretcher::ensureCapacity(int width, int height, Axis axis,
-                                          const char** outError)
+cudaError_t PixelStretcher::ensureCapacity(int64_t N, int maxLen, const char** outError)
 {
-    const int64_t N = (int64_t)width * (int64_t)height;
-    const int64_t line = (axis == Axis::Horizontal) ? width : height;
-
-    const int wantBytes = (line > Elem<uint16_t>::MAX_LINE) ? 4 : 2;
+    const int wantBytes = (maxLen > Elem<uint16_t>::MAX_LINE) ? 4 : 2;
     const int newBytes  = std::max(myElemBytes, wantBytes);
 
     if (N <= myCapacity && newBytes == myElemBytes)
@@ -490,17 +474,18 @@ cudaError_t PixelStretcher::ensureCapacity(int width, int height, Axis axis,
 template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX>
 static cudaError_t runStages(
     cudaSurfaceObject_t inSurf, cudaSurfaceObject_t outSurf, const Params& p,
-    cudaStream_t stream, const char** outError, int grid, int BS, int N, int W, int H,
+    cudaStream_t stream, const char** outError, int grid, int BS, const layout::Slots& sl,
     int keptThreshInt, bool runFwd, bool runBack, bool needSecondary, bool asc,
     const uint8_t* regionPtr, uint8_t* regionOut, bool regionActive, bool needRegionPass,
     bool inlineRegion, E* scan, E* scanBack, E* spanBuf,
     const uint8_t* regionAll, void* cubTemp, size_t cubTempBytes)
 {
 
+    const int N = sl.count;
     E* spanPtr = (needRegionPass && needSecondary) ? spanBuf : nullptr;
 
     ingestKernel<E, PREC, SEM, PX><<<grid, BS, 0, stream>>>(
-        inSurf, W, H, p.axis,
+        inSurf, sl,
         p.criterion, keptThreshInt, runFwd, runBack,
         regionPtr, p.confine, inlineRegion,
         p.depthTex, p.depthCompare, p.depthChannel, p.depthMap,
@@ -540,7 +525,7 @@ static cudaError_t runStages(
 
     const uint8_t* writeRegion = regionActive ? regionAll : nullptr;
 
-    #define PS_WRITE(CONF)                                                                   writeKernel<E, PREC, SEM, PX, CONF><<<grid, BS, 0, stream>>>(                             scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount,                         p.stretchLength, W, H, p.axis,                                                        inSurf, writeRegion, spanPtr, outSurf, p.compositeOp, p.compositeMix)
+    #define PS_WRITE(CONF)                                                                   writeKernel<E, PREC, SEM, PX, CONF><<<grid, BS, 0, stream>>>(                             scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount,                         p.stretchLength, sl,                                                        inSurf, writeRegion, spanPtr, outSurf, p.compositeOp, p.compositeMix)
     if (p.confine) PS_WRITE(true); else PS_WRITE(false);
     #undef PS_WRITE
     PS_CUDA_CHECK_LAUNCH(outError);
@@ -591,12 +576,39 @@ cudaError_t PixelStretcher::process(
         return cudaSuccess;
     }
 
-    PS_CUDA_RETURN(ensureCapacity(W, H, p.axis, outError), outError);
+    layout::Geometry g = p.geom;
+    g.width = W; g.height = H;
+    layout::Slots sl;
+    PS_CUDA_RETURN(myLayout.update(g, stream, sl, outError), outError);
+
+    if (sl.maxLen > Elem<uint32_t>::MAX_LINE)
+    {
+        if (outError) *outError = "A line is longer than 2^30 pixels.";
+        return cudaErrorInvalidValue;
+    }
+
+    PS_CUDA_RETURN(ensureCapacity(N, sl.maxLen, outError), outError);
 
     int keptThreshInt = (int)((1.0f - p.threshold) * 256.0f + 0.5f) - 1;
 
     const int BS = 256;
-    int grid = std::min(divUp(N, BS), 65535 * 4);
+    int grid = std::min(divUp(sl.count, BS), 65535 * 4);
+
+    // Pixels outside a dome are not slots: they keep the input.
+    if (sl.partial())
+    {
+        dim3 b(16, 16, 1);
+        dim3 g2(divUp(W, b.x), divUp(H, b.y), 1);
+        switch (px)
+        {
+            case 1:  passthroughKernel<uint8_t> <<<g2, b, 0, stream>>>(inSurf, outSurf, W, H); break;
+            case 2:  passthroughKernel<uint16_t><<<g2, b, 0, stream>>>(inSurf, outSurf, W, H); break;
+            case 4:  passthroughKernel<uint32_t><<<g2, b, 0, stream>>>(inSurf, outSurf, W, H); break;
+            case 8:  passthroughKernel<uint64_t><<<g2, b, 0, stream>>>(inSurf, outSurf, W, H); break;
+            default: passthroughKernel<pixio::Word16B><<<g2, b, 0, stream>>>(inSurf, outSurf, W, H); break;
+        }
+        PS_CUDA_CHECK_LAUNCH(outError);
+    }
 
     const bool asc           = (p.order == Order::Ascending);
     const bool needSecondary = p.fade || (p.stretchLength < 1.0f);
@@ -615,7 +627,7 @@ cudaError_t PixelStretcher::process(
     if (needRegionPass)
     {
         regionKernel<<<grid, BS, 0, stream>>>(
-            W, H, p.axis,
+            sl,
             p.depthTex, p.depthCompare, p.depthChannel, p.depthMap,
             p.depthValue, p.depthTol, p.depthMin, p.depthMax,
             p.maskTex, p.maskThreshold, myRegion);
@@ -629,7 +641,7 @@ cudaError_t PixelStretcher::process(
 
     #define PS_RUN(E, PREC, SEM, WORD)                                                  \
         return runStages<E, PREC, SEM, WORD>(                                           \
-            inSurf, outSurf, p, stream, outError, grid, BS, N, W, H,                     \
+            inSurf, outSurf, p, stream, outError, grid, BS, sl,                          \
             keptThreshInt, runFwd, runBack, needSecondary, asc,                          \
             regionPtr, regionOut, regionActive, needRegionPass,                          \
             inlineRegion, (E*)myScan, (E*)myScanBack, (E*)mySpan,                        \
