@@ -267,6 +267,45 @@ __global__ void ingestKernel(
     }
 }
 
+// kind: 0 not part of a streak, 1 the source pixel, 2 a smeared pixel at t (0 near the
+// source, 1 at the far end).
+static __device__ __forceinline__ float4
+streakEffect(Effect fx, float4 a, int kind, float t, float amount, float3 tint)
+{
+    float4 g;
+    switch (fx)
+    {
+        case Effect::StreaksOnly:
+            g = (kind == 2) ? a : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            break;
+        case Effect::StreakGlow:
+        {
+            const float k = (kind == 2) ? 1.0f + 2.0f * (1.0f - t) : 1.0f;
+            g = make_float4(a.x * k, a.y * k, a.z * k, a.w);
+            break;
+        }
+        case Effect::StreakTint:
+        {
+            const float k = (kind == 2) ? t : 0.0f;
+            g = make_float4(a.x + (tint.x * a.w - a.x) * k, a.y + (tint.y * a.w - a.y) * k,
+                            a.z + (tint.z * a.w - a.z) * k, a.w);
+            break;
+        }
+        case Effect::StreakMap:
+        {
+            const float v = (kind == 2) ? 1.0f - t : (kind == 1) ? 1.0f : 0.0f;
+            g = make_float4(v, v, v, 1.0f);
+            break;
+        }
+        default:
+            return a;
+    }
+    // Weighted sum, not a + (t - a) * amount: at amount 1 this is exactly the effect.
+    const float keep = 1.0f - amount;
+    return make_float4(a.x * keep + g.x * amount, a.y * keep + g.y * amount,
+                       a.z * keep + g.z * amount, a.w * keep + g.w * amount);
+}
+
 template <typename E, pixio::Prec PREC, pixio::Sem SEM, typename PX, bool CONFINE>
 __global__ void writeKernel(
     const E* __restrict__ scanFwd, const E* __restrict__ scanBack,
@@ -274,7 +313,7 @@ __global__ void writeKernel(
     layout::Slots sl,
     cudaSurfaceObject_t inSurf, const uint8_t* __restrict__ region,
     const E* __restrict__ span, cudaSurfaceObject_t outSurf,
-    comp::Op op, float mix)
+    comp::Op op, float mix, Effect fxOp, float fxAmount, float3 tint)
 {
     const int N = sl.count;
     const bool asc = (order == Order::Ascending);
@@ -288,6 +327,8 @@ __global__ void writeKernel(
         const bool maskOpen  = (r & R_MASK)  != 0;
 
         PX out;
+        int   kind = 0;
+        float tpos = 0.0f;
         if (!depthOpen || (CONFINE && !maskOpen))
         {
             out = pixio::readPixel<PX>(inSurf, x, y);
@@ -328,7 +369,8 @@ __global__ void writeKernel(
                 }
                 else if (d == 0 || !haveSecondary)
                 {
-                    out = color;
+                    out  = color;
+                    kind = (d == 0) ? 1 : 2;
                 }
                 else
                 {
@@ -356,20 +398,27 @@ __global__ void writeKernel(
                             if (bright < 0.0f) bright = 0.0f;
                         }
 
-                        out = pixio::scaleColour<PREC, SEM, PX>(color, bright);
+                        out  = pixio::scaleColour<PREC, SEM, PX>(color, bright);
+                        kind = 2;
+                        tpos = (stretchSpan > 0.0f) ? (float)d / stretchSpan : 0.0f;
                     }
                 }
             }
         }
-        if (op != comp::Op::Off)
+        if (op != comp::Op::Off || fxOp != Effect::Off)
         {
-            const float4 fxc = pixio::decode<PREC, SEM, PX>(out);
-            const float4 ogc = pixio::decode<PREC, SEM, PX>(pixio::readPixel<PX>(inSurf, x, y));
-            float4 c = comp::blend(op, fxc, ogc);
-            c.x = ogc.x + (c.x - ogc.x) * mix;
-            c.y = ogc.y + (c.y - ogc.y) * mix;
-            c.z = ogc.z + (c.z - ogc.z) * mix;
-            c.w = ogc.w + (c.w - ogc.w) * mix;
+            float4 fxc = pixio::decode<PREC, SEM, PX>(out);
+            if (fxOp != Effect::Off) fxc = streakEffect(fxOp, fxc, kind, tpos, fxAmount, tint);
+            float4 c = fxc;
+            if (op != comp::Op::Off)
+            {
+                const float4 ogc = pixio::decode<PREC, SEM, PX>(pixio::readPixel<PX>(inSurf, x, y));
+                c = comp::blend(op, fxc, ogc);
+                c.x = ogc.x + (c.x - ogc.x) * mix;
+                c.y = ogc.y + (c.y - ogc.y) * mix;
+                c.z = ogc.z + (c.z - ogc.z) * mix;
+                c.w = ogc.w + (c.w - ogc.w) * mix;
+            }
             out = pixio::encode<PREC, SEM, PX>(c);
         }
         pixio::writePixel<PX>(outSurf, x, y, out);
@@ -525,7 +574,7 @@ static cudaError_t runStages(
 
     const uint8_t* writeRegion = regionActive ? regionAll : nullptr;
 
-    #define PS_WRITE(CONF)                                                                   writeKernel<E, PREC, SEM, PX, CONF><<<grid, BS, 0, stream>>>(                             scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount,                         p.stretchLength, sl,                                                        inSurf, writeRegion, spanPtr, outSurf, p.compositeOp, p.compositeMix)
+    #define PS_WRITE(CONF)                                                                   writeKernel<E, PREC, SEM, PX, CONF><<<grid, BS, 0, stream>>>(                             scan, scanBack, p.order, needSecondary, p.fade, p.fadeAmount,                         p.stretchLength, sl,                                                        inSurf, writeRegion, spanPtr, outSurf, p.compositeOp, p.compositeMix, p.effect, p.effectAmount, make_float3(p.tint[0], p.tint[1], p.tint[2]))
     if (p.confine) PS_WRITE(true); else PS_WRITE(false);
     #undef PS_WRITE
     PS_CUDA_CHECK_LAUNCH(outError);
@@ -611,7 +660,10 @@ cudaError_t PixelStretcher::process(
     }
 
     const bool asc           = (p.order == Order::Ascending);
-    const bool needSecondary = p.fade || (p.stretchLength < 1.0f);
+    // Glow, Tint and Map need each pixel's place along its smear, which takes the second scan.
+    const bool effectNeedsSpan = p.effect == Effect::StreakGlow || p.effect == Effect::StreakTint
+                              || p.effect == Effect::StreakMap;
+    const bool needSecondary = p.fade || (p.stretchLength < 1.0f) || effectNeedsSpan;
     const bool runFwd        = asc ? true : needSecondary;
     const bool runBack       = asc ? needSecondary : true;
 

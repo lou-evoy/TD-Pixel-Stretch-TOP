@@ -155,6 +155,9 @@ const Expect kExpected[] = {
     { "Confine",        "toggle", "Mask"  },
     { "Drivertop",      "TOP",    "Driver" },
     { "Drivermix",      "float",  "Driver" },
+    { "Effectop",       "menu",   "Effect" },
+    { "Effectamount",   "float",  "Effect" },
+    { "Effecttint",     "rgb",    "Effect" },
     { "Compop",         "menu",   "Composite" },
     { "Compmix",        "float",  "Composite" },
 };
@@ -235,7 +238,7 @@ int main()
     struct { const char* name; int n; } kMenuSizes[] = {
         { "Axis", layout::kNumDirections }, { "Domelines", layout::kNumDomeLines }, { "Order", 2 }, { "Threshcrit", 8 },
         { "Depthcompare", 5 }, { "Depthchannel", 8 }, { "Depthunits", 3 },
-        { "Compop", comp::kNumOps },
+        { "Compop", comp::kNumOps }, { "Effectop", pixelstretch::kNumEffects },
     };
     bool sizesOk = true;
     for (const auto& want : kMenuSizes)

@@ -49,7 +49,7 @@ int main()
     PixelStretcher st;
     std::vector<uchar4> out((size_t)W * H);
 
-    auto run = [&](const layout::Geometry& g, Order o) {
+    auto run = [&](const layout::Geometry& g, Order o, Effect fx = Effect::Off) {
         Params p;
         p.width = W; p.height = H;
         p.fmt = { pixio::Prec::U8, pixio::Sem::RGBA, 4, 4 };
@@ -59,6 +59,7 @@ int main()
         p.fade = false;
         p.order = o;
         p.geom = g;
+        p.effect = fx;
         const char* err = nullptr;
         st.process(a.s, b.s, p, 0, &err);
         cudaDeviceSynchronize();
@@ -135,6 +136,44 @@ int main()
                      o == Order::Ascending ? "ascending" : "descending");
             check(same(out, want), buf);
         }
+    }
+
+    printf("\nEffects\n");
+    {
+        layout::Geometry g; g.dir = layout::Direction::Horizontal;
+        run(g, Order::Ascending); const auto plain = out;
+        run(g, Order::Ascending, Effect::StreaksOnly);
+        bool ok = true;
+        const uchar4 z = make_uchar4(0, 0, 0, 0);
+        for (size_t i = 0; i < out.size(); ++i)
+        {
+            const bool source = in[i].w == 255;
+            if (source ? memcmp(&out[i], &z, 4) != 0
+                       : memcmp(&out[i], &plain[i], 4) != 0) ok = false;
+        }
+        check(ok, "Streaks Only: sources transparent, smears unchanged");
+        run(g, Order::Ascending, Effect::StreakMap);
+        bool mapOk = true;
+        for (int y = 0; y < H && mapOk; ++y)
+        {
+            int prev = -1;
+            for (int x = 0; x < W; ++x)
+            {
+                const uchar4 o = out[(size_t)y * W + x], i0 = in[(size_t)y * W + x];
+                const int bad0 = mapOk;
+                if (o.w != 255 || o.x != o.y) { mapOk = false; }
+                else if (i0.w == 255) { if (o.x != 255) mapOk = false; }
+                else if (prev < 0) { if (o.x != 0) mapOk = false; }
+                else if (o.x > prev) mapOk = false;
+                if (bad0 && !mapOk) printf("       first miss at %d,%d: out %d %d %d %d, src a %d, prev %d\n", x, y, o.x, o.y, o.z, o.w, i0.w, prev);
+                if (!mapOk) break;
+                if (i0.w == 255) { if (o.x != 255) mapOk = false; prev = 255; continue; }
+                if (prev < 0) { if (o.x != 0) mapOk = false; continue; }
+                if (o.x > prev) mapOk = false;   // falls along the smear
+                prev = o.x;
+            }
+        }
+        check(mapOk, "Streak Map: white at each source, falling along its smear, black before any");
     }
 
     printf("\n%s (%d failures)\n", failures ? "DIRECTIONS FAILED" : "DIRECTIONS ARE SOUND", failures);

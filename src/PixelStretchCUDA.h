@@ -36,6 +36,19 @@ enum class DepthCompare : int32_t
     Range    = 4,
 };
 
+// The Effect page. Applied to the stretched pixel before the Composite page.
+enum class Effect : int32_t
+{
+    Off         = 0,
+    StreaksOnly = 1,   // only smeared pixels show, the rest turn transparent
+    StreakGlow  = 2,   // smears brighten toward the pixel they come from
+    StreakTint  = 3,   // smears shift toward the tint along their length
+    StreakMap   = 4,   // greyscale matte: 1 at a smear's source, falling to 0 at its end
+};
+inline constexpr int kNumEffects = 5;
+inline const char* kEffectNames[kNumEffects]  = { "Off", "Streaksonly", "Streakglow", "Streaktint", "Streakmap" };
+inline const char* kEffectLabels[kNumEffects] = { "Off", "Streaks Only", "Streak Glow", "Streak Tint", "Streak Map" };
+
 struct Params
 {
     int32_t  width     = 0;
@@ -73,6 +86,10 @@ struct Params
 
     comp::Op compositeOp  = comp::Op::Off;
     float    compositeMix = 1.0f;
+
+    Effect   effect       = Effect::Off;
+    float    effectAmount = 1.0f;
+    float    tint[3]      = { 1.0f, 0.2f, 0.6f };
 };
 
 class PixelStretcher

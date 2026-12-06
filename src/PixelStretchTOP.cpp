@@ -179,6 +179,10 @@ PixelStretchTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void*)
 
     p.compositeOp  = (comp::Op)std::clamp(inputs->getParInt("Compop"), 0, comp::kNumOps - 1);
     p.compositeMix = (float)std::clamp(inputs->getParDouble("Compmix"), 0.0, 1.0);
+    p.effect       = (pixelstretch::Effect)std::clamp(inputs->getParInt("Effectop"), 0, pixelstretch::kNumEffects - 1);
+    p.effectAmount = (float)std::clamp(inputs->getParDouble("Effectamount"), 0.0, 1.0);
+    for (int i = 0; i < 3; ++i)
+        p.tint[i] = (float)inputs->getParDouble("Effecttint", i);
 
     p.depthCompare = depthCmp;
     p.depthChannel = (pixelstretch::Channel)     std::clamp(inputs->getParInt("Depthchannel"), 0, 7);
@@ -349,6 +353,9 @@ PixelStretchTOP::setParameterEnableStates(const OP_Inputs* inputs, OP_ParEnableS
     if (!inputs || !state) return;
     layout::setEnableStates(inputs, state);
     layout::setDepthEnableStates(inputs, state);
+    const int fx = inputs->getParInt("Effectop");
+    state->setEnableState("Effectamount", fx != 0);
+    state->setEnableState("Effecttint",   fx == (int)pixelstretch::Effect::StreakTint);
     state->setEnableState("Fadeamount", inputs->getParInt("Fade") != 0);
 }
 
@@ -585,6 +592,36 @@ PixelStretchTOP::setupParameters(OP_ParameterManager* manager, void*)
         np.clampMins[0] = true; np.clampMaxes[0] = true;
         OP_ParAppendResult res = manager->appendFloat(np);
         assert(res == OP_ParAppendResult::Success);
+    }
+
+    const char* effectPage = "Effect";
+    {
+        OP_StringParameter sp("Effectop");
+        sp.label = "Effect";
+        sp.page  = effectPage;
+        sp.defaultValue = "Off";
+        sp.help  = "Extra looks on the stretched result, before the Composite page. Streaks Only: only the smeared pixels show, the rest turn transparent. Streak Glow: smears brighten toward the pixel they come from, like light trails. Streak Tint: smears shift toward the Tint colour along their length. Streak Map: a greyscale matte, white at each smear's source fading to black at its end.";
+        { OP_ParAppendResult r_ = manager->appendMenu(sp, pixelstretch::kNumEffects, pixelstretch::kEffectNames, pixelstretch::kEffectLabels); assert(r_ == OP_ParAppendResult::Success); (void)r_; }
+    }
+    {
+        OP_NumericParameter np("Effectamount");
+        np.label = "Effect Amount";
+        np.page  = effectPage;
+        np.help  = "How strongly the effect applies: 0 is none, 1 is the full look.";
+        np.defaultValues[0] = 1.0;
+        np.minValues[0] = 0.0;  np.maxValues[0] = 1.0;
+        np.minSliders[0] = 0.0; np.maxSliders[0] = 1.0;
+        np.clampMins[0] = true; np.clampMaxes[0] = true;
+        { OP_ParAppendResult r_ = manager->appendFloat(np); assert(r_ == OP_ParAppendResult::Success); (void)r_; }
+    }
+    {
+        OP_NumericParameter np("Effecttint");
+        np.label = "Tint";
+        np.page  = effectPage;
+        np.help  = "Colour used by the tint effect.";
+        np.defaultValues[0] = 1.0; np.defaultValues[1] = 0.2; np.defaultValues[2] = 0.6;
+        for (int i = 0; i < 3; ++i) { np.minSliders[i] = 0.0; np.maxSliders[i] = 1.0; }
+        { OP_ParAppendResult r_ = manager->appendRGB(np); assert(r_ == OP_ParAppendResult::Success); (void)r_; }
     }
 
     const char* compPage = "Composite";
