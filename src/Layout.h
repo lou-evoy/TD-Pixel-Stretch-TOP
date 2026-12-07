@@ -132,11 +132,16 @@ public:
 
     // Fills out for g. Builds (and waits for the build) only when g differs from the last one.
     // While the geometry keeps changing (an animated angle, say) the build buffers are kept,
-    // so a rebuild allocates nothing; the first frame it holds still frees them.
+    // so a rebuild allocates nothing; once it has held still for kKeepScratchFrames updates
+    // they are freed.
+    static constexpr int kKeepScratchFrames = 30;
     cudaError_t update(const Geometry& g, cudaStream_t stream, Slots& out, const char** err);
     void release();
     // Changes every time the table is rebuilt, so users can cache what they derive from it.
     uint64_t version() const { return myVersion; }
+    // Test hook: build with one device-wide radix sort over every pixel, the way 2.1 did.
+    // Slower; must give the identical table.
+    void useReferenceBuild(bool on) { if (on != myReference) { myReference = on; myValid = false; } }
 
     // Optional: count lines by length while building. Class c < n holds lengths up to
     // caps[c] (ascending); longer lines fall in class n. Read with lengthClassCount() after
@@ -147,9 +152,12 @@ public:
 
 private:
     void releaseScratch();
+    cudaError_t ensureTemp(size_t bytes);
 
     Geometry  myGeom;
     bool      myValid = false;
+    bool      myReference = false;
+    int32_t   myStill = 0;              // updates in a row with the same geometry
     uint64_t  myVersion = 0;
     int32_t   myClassCaps[kMaxClasses] = {};
     int32_t   myClasses = 0;
@@ -167,6 +175,12 @@ private:
     uint32_t*           myCounts  = nullptr;
     void*               myTemp    = nullptr;
     size_t              myTempBytes = 0;
+    int64_t             myRawCap  = 0;      // raw line ids the per-line arrays hold
+    uint32_t*           myHist    = nullptr; // raw line -> pixels
+    uint32_t*           myCursor  = nullptr; // raw line -> next free slot while scattering
+    unsigned long long* myScan    = nullptr; // raw line -> first slot | table line << 32
+    int64_t             myTierCap = 0;
+    uint32_t*           myTierList = nullptr; // raw lines to sort, by length tier
 };
 
 } // namespace layout
