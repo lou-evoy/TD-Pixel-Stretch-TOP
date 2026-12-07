@@ -669,18 +669,18 @@ cudaError_t PixelStretcher::process(
     const int BS = 256;
     int grid = std::min(divUp(sl.count, BS), 65535 * 4);
 
-    // Pixels outside a dome are not slots: they keep the input.
+    // Pixels outside a dome are not slots: they come out transparent (all zero).
     if (sl.partial())
     {
         dim3 b(16, 16, 1);
         dim3 g2(divUp(W, b.x), divUp(H, b.y), 1);
         switch (px)
         {
-            case 1:  passthroughKernel<uint8_t> <<<g2, b, 0, stream>>>(inSurf, outSurf, W, H); break;
-            case 2:  passthroughKernel<uint16_t><<<g2, b, 0, stream>>>(inSurf, outSurf, W, H); break;
-            case 4:  passthroughKernel<uint32_t><<<g2, b, 0, stream>>>(inSurf, outSurf, W, H); break;
-            case 8:  passthroughKernel<uint64_t><<<g2, b, 0, stream>>>(inSurf, outSurf, W, H); break;
-            default: passthroughKernel<pixio::Word16B><<<g2, b, 0, stream>>>(inSurf, outSurf, W, H); break;
+            case 1:  clearKernel<uint8_t> <<<g2, b, 0, stream>>>(outSurf, W, H); break;
+            case 2:  clearKernel<uint16_t><<<g2, b, 0, stream>>>(outSurf, W, H); break;
+            case 4:  clearKernel<uint32_t><<<g2, b, 0, stream>>>(outSurf, W, H); break;
+            case 8:  clearKernel<uint64_t><<<g2, b, 0, stream>>>(outSurf, W, H); break;
+            default: clearKernel<pixio::Word16B><<<g2, b, 0, stream>>>(outSurf, W, H); break;
         }
         PS_CUDA_CHECK_LAUNCH(outError);
     }

@@ -60,20 +60,9 @@ inline void appendLinePars(OP_ParameterManager* manager, const char* page)
         np.help  = "Circular and Dome rings: where each ring starts and ends, in degrees. Sort "
                    "begins every ring here, so it moves where dark meets bright. Stretch carries "
                    "its smears across it, so it only shows where a depth or mask region cuts a "
-                   "ring. Radial and Dome meridians: turns the wedges when Line Width is 2 or more.";
+                   "ring.";
         np.defaultValues[0] = 0.0;
         np.minSliders[0] = 0.0; np.maxSliders[0] = 360.0;
-        appendOk(manager->appendFloat(np));
-    }
-    {
-        OP_NumericParameter np("Linewidth");
-        np.label = "Line Width";
-        np.page  = page;
-        np.help  = "Pixels per line. 1 keeps every line one pixel wide; wider lines gather "
-                   "neighbouring pixels into the same line for a chunkier look.";
-        np.defaultValues[0] = 1.0;
-        np.minValues[0] = 0.5; np.clampMins[0] = true;
-        np.minSliders[0] = 1.0; np.maxSliders[0] = 32.0;
         appendOk(manager->appendFloat(np));
     }
     {
@@ -81,7 +70,7 @@ inline void appendLinePars(OP_ParameterManager* manager, const char* page)
         np.label = "Dome Radius";
         np.page  = page;
         np.help  = "Dome: radius of the fisheye circle. 1 touches the shorter image edge. "
-                   "Pixels outside the circle are left as they are.";
+                   "Pixels outside the circle come out transparent.";
         np.defaultValues[0] = 1.0;
         np.minValues[0] = 0.01; np.clampMins[0] = true;
         np.minSliders[0] = 0.0; np.maxSliders[0] = 2.0;
@@ -159,19 +148,16 @@ struct EnableList
 inline void lineEnables(const OP_Inputs* inputs, EnableList& e, bool seamShows = true)
 {
     const auto dir = (Direction)std::clamp(inputs->getParInt("Axis"), 0, kNumDirections - 1);
-    const bool tabled = dir != Direction::Horizontal && dir != Direction::Vertical;
     const bool round  = dir == Direction::Radial || dir == Direction::Circular
                      || dir == Direction::Dome;
     const bool dome   = dir == Direction::Dome;
     const bool rings  = dir == Direction::Circular
                      || (dome && inputs->getParInt("Domelines") == (int)DomeLines::Rings);
-    // On rays and meridians the start angle only moves line boundaries, which shows once
-    // the lines are wide enough to be wedges.
-    const bool wedges = round && !rings && inputs->getParDouble("Linewidth") >= 2.0;
+    // Rays and meridians are one pixel wide: a start angle would only shift their boundaries
+    // by less than a pixel, so it is rings only.
     e.add("Lineangle",   dir == Direction::Angle);
     e.add("Linecenter",  round);
-    e.add("Linestart",   (rings && seamShows) || wedges);
-    e.add("Linewidth",   tabled);
+    e.add("Linestart",   rings && seamShows);
     e.add("Domeradius",  dome);
     e.add("Domefov",     dome);
     e.add("Domelines",   dome);
@@ -217,7 +203,7 @@ inline Geometry readGeometry(const OP_Inputs* inputs)
     g.cx        = (float)inputs->getParDouble("Linecenter", 0);
     g.cy        = (float)inputs->getParDouble("Linecenter", 1);
     g.start     = (float)inputs->getParDouble("Linestart");
-    g.spacing   = std::max(0.5f, (float)inputs->getParDouble("Linewidth"));
+    g.spacing   = 1.0f;   // every line one pixel wide
     g.radius    = std::max(0.01f, (float)inputs->getParDouble("Domeradius"));
     g.fov       = std::clamp((float)inputs->getParDouble("Domefov"), 1.0f, 360.0f);
     g.domeLines = (DomeLines)std::clamp(inputs->getParInt("Domelines"), 0, kNumDomeLines - 1);
@@ -227,8 +213,11 @@ inline Geometry readGeometry(const OP_Inputs* inputs)
     // Fields a direction ignores are zeroed, so changing them never rebuilds the table.
     const bool round = g.dir == Direction::Radial || g.dir == Direction::Circular
                     || g.dir == Direction::Dome;
+    const bool rings = g.dir == Direction::Circular
+                    || (g.dir == Direction::Dome && g.domeLines == DomeLines::Rings);
     if (g.dir != Direction::Angle)  g.angle = 0.0f;
-    if (!round)                     { g.cx = g.cy = 0.0f; g.start = 0.0f; }
+    if (!round)                     { g.cx = g.cy = 0.0f; }
+    if (!rings)                     g.start = 0.0f;   // greyed out there, see lineEnables
     if (g.dir != Direction::Dome)
     {
         g.radius = g.fov = g.tilt = g.tiltDir = 0.0f;

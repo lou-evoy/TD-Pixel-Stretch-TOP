@@ -1,5 +1,5 @@
 // Directions: every line stretches its survivors exactly like a row would, Angle 0 / 90
-// match Horizontal / Vertical, and a dome leaves the outside alone.
+// match Horizontal / Vertical, and a dome's outside comes out transparent.
 
 #include "PixelStretchCUDA.h"
 #include "PixelIO.h"
@@ -117,7 +117,8 @@ int main()
         {
             if (!run(c.g, o)) { check(false, "process succeeds"); continue; }
 
-            std::vector<uchar4> want = in;   // outside the dome: untouched
+            // Outside the dome: transparent (all zero). Inside, every pixel is a slot below.
+            std::vector<uchar4> want(in.size(), make_uchar4(0, 0, 0, 0));
             for (int m = 0; m < s.lines; ++m)
             {
                 const int b0 = (int)start[m], e0 = (int)start[m + 1];
