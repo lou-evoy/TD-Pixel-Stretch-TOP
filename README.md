@@ -18,11 +18,12 @@ normalises it for free, or type the Raw Near / Far yourself.
 
 **Directions.** Besides Horizontal and Vertical, lines can run at any **Angle**, as **Radial**
 rays or **Circular** rings around a centre, or across a **Dome** (equidistant
-fisheye, 180° by default and any FOV up to 360°). In Dome mode the lines are circles on the
-sphere around a pole you can tilt. With the pole at the zenith they are rings or rays; tilted
-90°, each ring loops from the front, over the top, to the back and under the floor, skipping
-the part the fisheye doesn't see. Pixels outside the fisheye circle come out transparent
-(alpha 0). Every line is one pixel wide. The non-row directions use a pixel-order table built
+fisheye, 180° by default and any FOV up to 360°). The fisheye circle is centred and touches
+the shorter edge, like a dome master; outside it the result is transparent (alpha 0). In Dome
+mode the lines are circles on the sphere around a pole, and **Center** places the pole: in the
+middle (the zenith) the lines are rings or rays; moved out to where the view meets the horizon,
+each ring loops from the front, over the top, to the back and under the floor, skipping the
+part the fisheye doesn't see. Every line is one pixel wide. The non-row directions use a pixel-order table built
 on the GPU only when the geometry changes, so a frame costs within about 10–40% of a plain row
 pass. Animating the geometry rebuilds the table each frame: about 0.5–1 ms at 4K on an RTX
 A6000, each line sorted in shared memory.

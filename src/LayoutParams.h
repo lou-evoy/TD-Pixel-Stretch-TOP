@@ -45,10 +45,12 @@ inline void appendLinePars(OP_ParameterManager* manager, const char* page)
     }
     {
         OP_NumericParameter np("Linecenter");
-        np.label = "Center / Zenith";
+        np.label = "Center";
         np.page  = page;
-        np.help  = "Centre of Radial and Circular lines, and the zenith (fisheye centre) "
-                   "for Dome. 0-1 across the image.";
+        np.help  = "Centre of Radial and Circular lines, 0-1 across the image. Dome: where the "
+                   "pole sits on the fisheye, the point the rings circle and the meridians leave "
+                   "from. The middle is the zenith; the further out, the further the pole leans "
+                   "over, reaching the edge of the view at the rim and going below it past the rim.";
         np.defaultValues[0] = 0.5; np.defaultValues[1] = 0.5;
         for (int i = 0; i < 2; ++i) { np.minSliders[i] = 0.0; np.maxSliders[i] = 1.0; }
         appendOk(manager->appendXY(np));
@@ -66,22 +68,13 @@ inline void appendLinePars(OP_ParameterManager* manager, const char* page)
         appendOk(manager->appendFloat(np));
     }
     {
-        OP_NumericParameter np("Domeradius");
-        np.label = "Dome Radius";
-        np.page  = page;
-        np.help  = "Dome: radius of the fisheye circle. 1 touches the shorter image edge. "
-                   "Pixels outside the circle come out transparent.";
-        np.defaultValues[0] = 1.0;
-        np.minValues[0] = 0.01; np.clampMins[0] = true;
-        np.minSliders[0] = 0.0; np.maxSliders[0] = 2.0;
-        appendOk(manager->appendFloat(np));
-    }
-    {
         OP_NumericParameter np("Domefov");
         np.label = "Dome FOV";
         np.page  = page;
-        np.help  = "Dome: degrees the fisheye circle covers (equidistant fisheye). 180 is a "
-                   "hemisphere; 210 reaches 15 degrees below the horizon.";
+        np.help  = "Dome: degrees the fisheye circle covers (equidistant fisheye). The circle "
+                   "is centred and touches the shorter edge, like a dome master; outside it the "
+                   "result is transparent. 180 is a hemisphere; 210 reaches 15 degrees below "
+                   "the horizon.";
         np.defaultValues[0] = 180.0;
         np.minValues[0] = 1.0;  np.clampMins[0]  = true;
         np.maxValues[0] = 360.0; np.clampMaxes[0] = true;
@@ -94,30 +87,10 @@ inline void appendLinePars(OP_ParameterManager* manager, const char* page)
         sp.page  = page;
         sp.defaultValue = kDomeLineNames[0];
         sp.help  = "Dome: Rings are circles on the sphere around the pole, Meridians run from "
-                   "the pole to its opposite. With the pole at the zenith they look like Circular "
-                   "and Radial; tilt it 90 degrees and the rings loop front, over the top, back "
-                   "and under the floor.";
+                   "the pole to its opposite. With Center in the middle they look like Circular "
+                   "and Radial; move Center out to where the view meets the horizon and the "
+                   "rings loop front, over the top, back and under the floor.";
         appendOk(manager->appendMenu(sp, kNumDomeLines, kDomeLineNames, kDomeLineLabels));
-    }
-    {
-        OP_NumericParameter np("Poletilt");
-        np.label = "Pole Tilt";
-        np.page  = page;
-        np.help  = "Dome: degrees the pole leans away from the zenith. 0 = zenith, 90 = on the "
-                   "horizon, 180 = straight down.";
-        np.defaultValues[0] = 0.0;
-        np.minSliders[0] = 0.0; np.maxSliders[0] = 180.0;
-        appendOk(manager->appendFloat(np));
-    }
-    {
-        OP_NumericParameter np("Poledir");
-        np.label = "Pole Direction";
-        np.page  = page;
-        np.help  = "Dome: which way the pole leans, in degrees around the image (0 = right, "
-                   "90 = up).";
-        np.defaultValues[0] = 0.0;
-        np.minSliders[0] = 0.0; np.maxSliders[0] = 360.0;
-        appendOk(manager->appendFloat(np));
     }
 }
 
@@ -158,11 +131,8 @@ inline void lineEnables(const OP_Inputs* inputs, EnableList& e, bool seamShows =
     e.add("Lineangle",   dir == Direction::Angle);
     e.add("Linecenter",  round);
     e.add("Linestart",   rings && seamShows);
-    e.add("Domeradius",  dome);
     e.add("Domefov",     dome);
     e.add("Domelines",   dome);
-    e.add("Poletilt",    dome);
-    e.add("Poledir",     dome);
 }
 
 // The Depth page, shared by both nodes: Off 0, Less 1, Greater 2, Equal 3, Range 4.
@@ -204,11 +174,8 @@ inline Geometry readGeometry(const OP_Inputs* inputs)
     g.cy        = (float)inputs->getParDouble("Linecenter", 1);
     g.start     = (float)inputs->getParDouble("Linestart");
     g.spacing   = 1.0f;   // every line one pixel wide
-    g.radius    = std::max(0.01f, (float)inputs->getParDouble("Domeradius"));
     g.fov       = std::clamp((float)inputs->getParDouble("Domefov"), 1.0f, 360.0f);
     g.domeLines = (DomeLines)std::clamp(inputs->getParInt("Domelines"), 0, kNumDomeLines - 1);
-    g.tilt      = (float)inputs->getParDouble("Poletilt");
-    g.tiltDir   = (float)inputs->getParDouble("Poledir");
 
     // Fields a direction ignores are zeroed, so changing them never rebuilds the table.
     const bool round = g.dir == Direction::Radial || g.dir == Direction::Circular
@@ -220,7 +187,7 @@ inline Geometry readGeometry(const OP_Inputs* inputs)
     if (!rings)                     g.start = 0.0f;   // greyed out there, see lineEnables
     if (g.dir != Direction::Dome)
     {
-        g.radius = g.fov = g.tilt = g.tiltDir = 0.0f;
+        g.fov = 0.0f;
         g.domeLines = DomeLines::Rings;
     }
     if (!g.tabled()) g.spacing = 0.0f;

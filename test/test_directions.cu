@@ -95,8 +95,8 @@ int main()
     { layout::Geometry g; g.dir = layout::Direction::Angle;    g.angle = 33;  cases.push_back({ "Angle 33", g }); }
     { layout::Geometry g; g.dir = layout::Direction::Radial;                  cases.push_back({ "Radial", g }); }
     { layout::Geometry g; g.dir = layout::Direction::Circular; g.start = 45;  cases.push_back({ "Circular", g }); }
-    { layout::Geometry g; g.dir = layout::Direction::Dome;     g.tilt = 30; g.start = 100; cases.push_back({ "Dome rings, tilted 30", g }); }
-    { layout::Geometry g; g.dir = layout::Direction::Dome;     g.fov = 210; g.tilt = 90; cases.push_back({ "Dome 210, rings tilted 90", g }); }
+    { layout::Geometry g; g.dir = layout::Direction::Dome;     g.cx = 0.67f; g.start = 100; cases.push_back({ "Dome rings, pole moved", g }); }
+    { layout::Geometry g; g.dir = layout::Direction::Dome;     g.fov = 210; g.cx = 0.93f; cases.push_back({ "Dome 210, pole near the rim", g }); }
     { layout::Geometry g; g.dir = layout::Direction::Dome;     g.domeLines = layout::DomeLines::Meridians; cases.push_back({ "Dome meridians", g }); }
 
     for (auto& c : cases)
@@ -147,7 +147,7 @@ int main()
 
     printf("\nStart Angle on loops\n");
     for (layout::Geometry g : { [] { layout::Geometry g; g.dir = layout::Direction::Circular; return g; }(),
-                                [] { layout::Geometry g; g.dir = layout::Direction::Dome; g.tilt = 30; return g; }() })
+                                [] { layout::Geometry g; g.dir = layout::Direction::Dome; g.cx = 0.67f; return g; }() })
     {
         g.width = W; g.height = H;
         for (bool fade : { false, true })

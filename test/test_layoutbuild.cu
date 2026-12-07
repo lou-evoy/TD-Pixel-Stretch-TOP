@@ -102,13 +102,12 @@ int main()
                 }
             for (DomeLines dl : { DomeLines::Rings, DomeLines::Meridians })
                 for (float fov : { 90.0f, 180.0f, 210.0f, 360.0f })
-                    for (float rad : { 0.5f, 1.0f, 2.0f })
+                    for (auto pole : { std::pair<float,float>{ 0.5f, 0.5f }, { 0.62f, 0.41f },
+                                       { 0.95f, 0.5f }, { 1.4f, -0.3f } })
                     {
                         Geometry g = base; g.dir = Direction::Dome; g.domeLines = dl; g.fov = fov;
-                        g.radius = rad; g.spacing = sp; g.start = 10.0f;
+                        g.cx = pole.first; g.cy = pole.second; g.spacing = sp; g.start = 10.0f;
                         check(fast, ref, g, "Dome");
-                        g.tilt = 30.0f; g.tiltDir = 45.0f; g.cx = 0.4f;
-                        check(fast, ref, g, "Dome tilted");
                     }
         }
         printf("  %-4s %dx%d: every direction\n", failures == before ? "PASS" : "FAIL", sz[0], sz[1]);
@@ -135,10 +134,41 @@ int main()
         g.angle = 0.3f; check(fast, ref, g, "near-rows of 20000");
         g.width = 7680; g.height = 4320; g.dir = Direction::Circular; g.cx = 0.0f; g.cy = 0.0f;
         check(fast, ref, g, "8K quarter rings");
-        g.dir = Direction::Dome; g.radius = 2.0f; g.cx = 0.5f; g.cy = 0.5f; g.fov = 360.0f;
+        g.dir = Direction::Dome; g.cx = 0.7f; g.cy = 0.5f; g.fov = 360.0f;
         check(fast, ref, g, "8K dome");
     }
     printf("  %-4s longer than every tier (reference hand-over)\n", failures == before ? "PASS" : "FAIL");
+
+    // 2c. Dome: Center places the pole, so the innermost ring sits on the Center point, and
+    //     the fisheye circle stays centred whatever Center is.
+    before = failures;
+    {
+        const float poles[][2] = { { 0.5f, 0.5f }, { 0.7f, 0.4f }, { 0.25f, 0.8f }, { 0.8f, 0.5f } };   // inside the circle (radius 300 of 900x600)
+        for (auto& pl : poles)
+            for (float fov : { 180.0f, 210.0f })
+            {
+                Geometry g; g.width = 900; g.height = 600; g.dir = Direction::Dome; g.fov = fov;
+                g.cx = pl[0]; g.cy = pl[1];
+                const Host h = fetch(fast, g);
+                ++comparisons;
+                if (!h.ok) { ++failures; printf("  FAIL dome pole %.2f,%.2f: build failed\n", pl[0], pl[1]); continue; }
+                double sx = 0, sy = 0;
+                const uint32_t b = h.start[0], e = h.start[1];
+                for (uint32_t k = b; k < e; ++k) { sx += (h.xy[k] & 0xffff) + 0.5; sy += (h.xy[k] >> 16) + 0.5; }
+                const double mx = sx / (e - b), my = sy / (e - b);
+                const double ex = pl[0] * g.width, ey = pl[1] * g.height;
+                const bool onCenter = fabs(mx - ex) < 2.0 && fabs(my - ey) < 2.0;
+                // The circle: centred, radius 300 (half the shorter side) -> pi * 300^2 pixels.
+                const bool circle = fabs((double)h.s.count - 3.14159265 * 300.0 * 300.0) < 3000.0;
+                if (!onCenter || !circle)
+                {
+                    ++failures;
+                    printf("  FAIL dome pole %.2f,%.2f fov %.0f: first ring at %.1f,%.1f (want %.1f,%.1f), %d slots\n",
+                           pl[0], pl[1], fov, mx, my, ex, ey, h.s.count);
+                }
+            }
+    }
+    printf("  %-4s dome: first ring on Center, circle fixed to the frame\n", failures == before ? "PASS" : "FAIL");
 
     // 3. Animated: one table rebuilt every frame (buffers reused), then held still past the
     //    point where its scratch is freed, then moved again.

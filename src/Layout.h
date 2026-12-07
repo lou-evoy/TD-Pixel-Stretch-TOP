@@ -49,15 +49,12 @@ struct Geometry
     int32_t   width    = 0;
     int32_t   height   = 0;
     float     angle    = 0.0f;   // degrees, Angle
-    float     cx       = 0.5f;   // centre / zenith, 0-1 across the image
+    float     cx       = 0.5f;   // centre, 0-1 across the image; Dome: where the pole sits
     float     cy       = 0.5f;
     float     start    = 0.0f;   // degrees, where a loop starts (its seam)
     float     spacing  = 1.0f;   // line width in pixels
-    float     radius   = 1.0f;   // Dome: 1 = half the shorter side
     float     fov      = 180.0f; // Dome: degrees across the fisheye circle
     DomeLines domeLines = DomeLines::Rings;
-    float     tilt     = 0.0f;   // Dome: pole tilt from the zenith, degrees
-    float     tiltDir  = 0.0f;   // Dome: direction the pole tilts toward, degrees
 
     bool tabled() const { return dir != Direction::Horizontal && dir != Direction::Vertical; }
     // Lines that are closed loops: their end meets their start at the Start Angle.

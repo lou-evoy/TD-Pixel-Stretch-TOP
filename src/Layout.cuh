@@ -32,6 +32,7 @@ struct Prepared
     float start;               // radians
     float lineOffset;          // keeps Angle line ids positive
     int   rays;                // Radial
+    float domeCx, domeCy;      // Dome, fisheye circle centre: the middle of the image
     float invRadius;           // Dome, 1 / fisheye radius in pixels
     float halfFov;             // Dome, radians from the centre to the rim
     float step;                // Dome, radians per line
@@ -94,7 +95,8 @@ static __device__ __forceinline__ bool classify(const Prepared& g, int x, int y,
         case Direction::Dome:
         default:
         {
-            const float dxn = px * g.invRadius, dyn = py * g.invRadius;
+            const float dxn = ((float)x + 0.5f - g.domeCx) * g.invRadius;
+            const float dyn = ((float)y + 0.5f - g.domeCy) * g.invRadius;
             const float rho = sqrtf(dxn * dxn + dyn * dyn);
             if (rho > 1.0f) return false;
             const float phi = rho * g.halfFov;
@@ -580,7 +582,10 @@ static Prepared prepare(const Geometry& g)
 
     p.rays  = (int)fmaxf(1.0f, roundf(k2Pi * reach * p.invSpacing));
 
-    const float rPx = fmaxf(g.radius, 0.01f) * 0.5f * (float)(g.width < g.height ? g.width : g.height);
+    // Dome: the fisheye circle is centred and touches the shorter edge, like a dome master.
+    const float rPx = 0.5f * (float)(g.width < g.height ? g.width : g.height);
+    p.domeCx    = 0.5f * (float)g.width;
+    p.domeCy    = 0.5f * (float)g.height;
     p.invRadius = 1.0f / rPx;
     p.halfFov   = fminf(fmaxf(g.fov, 1.0f), 360.0f) * 0.5f * deg;
     p.step      = p.halfFov / rPx * fmaxf(g.spacing, 0.01f);
@@ -611,11 +616,18 @@ static Prepared prepare(const Geometry& g)
     p.posScale = (p.posBits >= 32) ? 0.0f
                : (float)((1u << p.posBits) - 1u) / fmaxf(hi - lo, 1e-6f);
 
-    const float t = g.tilt * deg, d = g.tiltDir * deg;
-    const float st = sinf(t), ct = cosf(t), sd = sinf(d), cd = cosf(d);
+    // Dome pole: Center is the point on the fisheye where it sits. Its distance from the
+    // middle, in fisheye radii, is its angle from the zenith (equidistant fisheye, as in
+    // classify), so the pole lands exactly under Center; past the rim it goes below the view.
+    const float ox = (p.cx - p.domeCx) * p.invRadius, oy = (p.cy - p.domeCy) * p.invRadius;
+    const float t  = sqrtf(ox * ox + oy * oy) * p.halfFov;
+    const float d  = atan2f(oy, ox);
+    const float st = sinf(t), ct = cosf(t), sd = sinf(d), cd = cosf(d), k = 1.0f - ct;
     p.P[0]  = st * cd; p.P[1]  = st * sd; p.P[2]  = ct;
-    p.E1[0] = ct * cd; p.E1[1] = ct * sd; p.E1[2] = -st;
-    p.E2[0] = -sd;     p.E2[1] = cd;      p.E2[2] = 0.0f;
+    // The zenith's frame carried along the great circle to the pole, so the rings' start
+    // turns smoothly as Center crosses the middle.
+    p.E1[0] = ct + sd * sd * k; p.E1[1] = -sd * cd * k;     p.E1[2] = -cd * st;
+    p.E2[0] = -sd * cd * k;     p.E2[1] = ct + cd * cd * k; p.E2[2] = -sd * st;
     return p;
 }
 
@@ -827,7 +839,7 @@ cudaError_t Table::update(const Geometry& g, cudaStream_t stream, Slots& out, co
 
     if (host[0] == 0)
     {
-        if (err) *err = "No pixels fall inside the dome circle: check Dome Radius and Center.";
+        if (err) *err = "No pixels fall inside the dome circle.";
         status = cudaErrorInvalidValue;
         goto done;
     }
