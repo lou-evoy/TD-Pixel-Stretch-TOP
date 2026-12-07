@@ -138,12 +138,22 @@ public:
     // Changes every time the table is rebuilt, so users can cache what they derive from it.
     uint64_t version() const { return myVersion; }
 
+    // Optional: count lines by length while building. Class c < n holds lengths up to
+    // caps[c] (ascending); longer lines fall in class n. Read with lengthClassCount() after
+    // update(). Free: the build already reads every line's length and waits for its counts.
+    static constexpr int kMaxClasses = 9;
+    void     setLengthClasses(const int32_t* caps, int n);
+    uint32_t lengthClassCount(int c) const { return myClassCount[c]; }
+
 private:
     void releaseScratch();
 
     Geometry  myGeom;
     bool      myValid = false;
     uint64_t  myVersion = 0;
+    int32_t   myClassCaps[kMaxClasses] = {};
+    int32_t   myClasses = 0;
+    uint32_t  myClassCount[kMaxClasses + 1] = {};
     int64_t   myCap   = 0;              // pixels the table buffers hold
     uint32_t* myXY    = nullptr;
     uint32_t* myLine  = nullptr;

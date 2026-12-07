@@ -191,17 +191,38 @@ __global__ void layoutStartKernel(const K* __restrict__ keys, int N, int shift,
     }
 }
 
-// Over lines, not slots: each line's length from its start and the next, the longest into
-// counts[2], and start[lines] = slots to close the last line.
-__global__ void layoutLenKernel(uint32_t* __restrict__ start, uint32_t* __restrict__ counts)
+struct LengthClasses
 {
+    int32_t cap[Table::kMaxClasses];
+    int32_t n;
+};
+
+// Over lines, not slots: each line's length from its start and the next, the longest into
+// counts[2], start[lines] = slots to close the last line, and the length classes into
+// counts[3 ..].
+__global__ void layoutLenKernel(uint32_t* __restrict__ start, uint32_t* __restrict__ counts,
+                                LengthClasses lc)
+{
+    __shared__ uint32_t cls[Table::kMaxClasses + 1];
+    if (threadIdx.x <= Table::kMaxClasses) cls[threadIdx.x] = 0;
+    __syncthreads();
     const uint32_t slots = counts[0], lines = counts[1];
     uint32_t longest = 0;
     for (uint32_t ln = blockIdx.x * blockDim.x + threadIdx.x; ln < lines; ln += gridDim.x * blockDim.x)
     {
         const uint32_t end = (ln + 1 < lines) ? start[ln + 1] : slots;
-        longest = max(longest, end - start[ln]);
+        const uint32_t len = end - start[ln];
+        longest = max(longest, len);
+        if (lc.n > 0)
+        {
+            int c = 0;
+            while (c < lc.n && len > (uint32_t)lc.cap[c]) ++c;
+            atomicAdd(&cls[c], 1u);
+        }
     }
+    __syncthreads();
+    if (lc.n > 0 && threadIdx.x <= (unsigned)lc.n && cls[threadIdx.x])
+        atomicAdd(&counts[3 + threadIdx.x], cls[threadIdx.x]);
     for (int o = 16; o > 0; o >>= 1) longest = max(longest, __shfl_down_sync(0xffffffffu, longest, o));
     if ((threadIdx.x & 31) == 0 && longest) atomicMax(&counts[2], longest);
     if (blockIdx.x == 0 && threadIdx.x == 0) start[lines] = slots;
@@ -219,7 +240,8 @@ template <typename K>
 static cudaError_t buildPasses(const Prepared& pr, int W, int H, int grid, int BS,
                                void* keys, void* keysAlt, uint32_t* vals, uint32_t* xy,
                                uint32_t* line, uint32_t* start, uint32_t* counts,
-                               void* temp, size_t tempBytes, cudaStream_t stream)
+                               const LengthClasses& lc, void* temp, size_t tempBytes,
+                               cudaStream_t stream)
 {
     const int N = W * H;
     const int shift = pr.posBits;
@@ -238,11 +260,12 @@ static cudaError_t buildPasses(const Prepared& pr, int W, int H, int grid, int B
     if ((e = cub::DeviceScan::InclusiveSum(temp, bytes, headIter<K>(k1, shift), line, N,
                                            stream)) != cudaSuccess)
         return e;
-    if ((e = cudaMemsetAsync(counts, 0, 3 * sizeof(uint32_t), stream)) != cudaSuccess) return e;
+    if ((e = cudaMemsetAsync(counts, 0, (4 + Table::kMaxClasses) * sizeof(uint32_t), stream))
+        != cudaSuccess) return e;
     layoutStartKernel<K><<<grid, BS, 0, stream>>>(k1, N, shift, line, start, counts);
     if ((e = cudaGetLastError()) != cudaSuccess) return e;
     const int lineGrid = (int)std::min<uint32_t>((pr.maxLines + 255u) / 256u + 1u, 1024u);
-    layoutLenKernel<<<lineGrid, 256, 0, stream>>>(start, counts);
+    layoutLenKernel<<<lineGrid, 256, 0, stream>>>(start, counts, lc);
     return cudaGetLastError();
 }
 
@@ -335,6 +358,17 @@ void Table::release()
     myValid = false;
 }
 
+void Table::setLengthClasses(const int32_t* caps, int n)
+{
+    n = n < 0 ? 0 : (n > kMaxClasses ? kMaxClasses : n);
+    bool same = (n == myClasses);
+    for (int c = 0; c < n && same; ++c) same = (myClassCaps[c] == caps[c]);
+    if (same) return;
+    myClasses = n;
+    for (int c = 0; c < n; ++c) myClassCaps[c] = caps[c];
+    myValid = false;   // recount on the next update()
+}
+
 cudaError_t Table::update(const Geometry& g, cudaStream_t stream, Slots& out, const char** err)
 {
     if (!g.tabled())
@@ -356,7 +390,7 @@ cudaError_t Table::update(const Geometry& g, cudaStream_t stream, Slots& out, co
 
     cudaError_t status = cudaSuccess;
     size_t sortBytes = 0, scanBytes = 0;
-    uint32_t host[3] = { 0, 0, 0 };
+    uint32_t host[4 + kMaxClasses] = {};
 
     myValid = false;
     if (N > myCap)
@@ -376,7 +410,7 @@ cudaError_t Table::update(const Geometry& g, cudaStream_t stream, Slots& out, co
         LAYOUT_TRY(cudaMalloc(&myKeys,    (size_t)N * sizeof(unsigned long long)));
         LAYOUT_TRY(cudaMalloc(&myKeysAlt, (size_t)N * sizeof(unsigned long long)));
         LAYOUT_TRY(cudaMalloc(&myVals,    (size_t)N * sizeof(uint32_t)));
-        LAYOUT_TRY(cudaMalloc(&myCounts,  3 * sizeof(uint32_t)));
+        LAYOUT_TRY(cudaMalloc(&myCounts,  (4 + kMaxClasses) * sizeof(uint32_t)));
         LAYOUT_TRY(cub::DeviceRadixSort::SortPairs(nullptr, sortBytes, myKeys, myKeysAlt,
                                                    myVals, myXY, N));
         {
@@ -400,12 +434,16 @@ cudaError_t Table::update(const Geometry& g, cudaStream_t stream, Slots& out, co
 
     {
         const Prepared pr = prepare(g);
+        LengthClasses lc{};
+        lc.n = myClasses;
+        for (int c = 0; c < myClasses; ++c) lc.cap[c] = myClassCaps[c];
         if (pr.posBits < 32)
             LAYOUT_TRY((buildPasses<uint32_t>(pr, g.width, g.height, grid, BS, myKeys, myKeysAlt,
-                myVals, myXY, myLine, myStart, myCounts, myTemp, myTempBytes, stream)));
+                myVals, myXY, myLine, myStart, myCounts, lc, myTemp, myTempBytes, stream)));
         else
             LAYOUT_TRY((buildPasses<unsigned long long>(pr, g.width, g.height, grid, BS, myKeys,
-                myKeysAlt, myVals, myXY, myLine, myStart, myCounts, myTemp, myTempBytes, stream)));
+                myKeysAlt, myVals, myXY, myLine, myStart, myCounts, lc, myTemp, myTempBytes,
+                stream)));
     }
     LAYOUT_TRY(cudaMemcpyAsync(host, myCounts, sizeof(host), cudaMemcpyDeviceToHost, stream));
     LAYOUT_TRY(cudaStreamSynchronize(stream));
@@ -430,6 +468,7 @@ cudaError_t Table::update(const Geometry& g, cudaStream_t stream, Slots& out, co
     mySlots.maxLen = (int32_t)host[2];
     mySlots.L      = mySlots.maxLen;
     mySlots.closed = g.loops() ? 1 : 0;
+    for (int c = 0; c <= kMaxClasses; ++c) myClassCount[c] = (c <= myClasses) ? host[3 + c] : 0u;
     myGeom  = g;
     myValid = true;
     ++myVersion;
